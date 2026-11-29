@@ -23,7 +23,7 @@ namespace StardewDesktopPet
 
         public PetConfig()
         {
-            Pet = PetType.JunimoGreen;
+            Pet = PetType.WhiteChicken;
             Scale = 4; // 16x16 * 4 = 64x64 px crisp pixel art
             TopMost = true;
             AutoWalk = true;
@@ -71,7 +71,8 @@ namespace StardewDesktopPet
                     {
                         case "Pet":
                             PetType pt;
-                            if (Enum.TryParse(val, out pt)) cfg.Pet = pt;
+                            // 旧配置里可能存在已移除的程序化角色，忽略非法/过期值。
+                            if (Enum.TryParse(val, out pt) && Enum.IsDefined(typeof(PetType), pt)) cfg.Pet = pt;
                             break;
                         case "Scale":
                             int s;

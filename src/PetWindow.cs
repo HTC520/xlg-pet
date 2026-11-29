@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -11,6 +14,7 @@ namespace StardewDesktopPet
     public class FloatingParticle
     {
         public EmoteType Emote;
+        public string Text;
         public float OffsetX;
         public float OffsetY;
         public float VelY;
@@ -41,8 +45,10 @@ namespace StardewDesktopPet
         private readonly Timer _tickTimer;
         private readonly Timer _breakTimer;
         private readonly SpeechBubbleForm _bubble;
+        private readonly SpeechBubbleForm _keyBubble; // 按键气泡：与对白共用同一套木框样式
         private readonly FoodOverlayForm _foodOverlay;
         private readonly NotifyIcon _trayIcon;
+        private readonly Icon _appIcon;
         private readonly ContextMenuStrip _menu;
         private readonly InputMonitor _inputMonitor;
         private StatusCardForm _statusCard;
@@ -84,12 +90,44 @@ namespace StardewDesktopPet
         private EmoteType _pendingFoodType = EmoteType.Hay;
         private int _feedApproachTimeout;
 
+        // 巨型作物多口进食：一口一口慢慢吃，普通食物保持一口。
+        private int _biteTotal;
+        private int _bitesRemaining;
+        private int _bitePointsPerBite;
+        private int _bitePointsLast;
+        private int _biteTickCounter;
+
         private const int CanvasPadX = 24;
         private const int CanvasPadTop = 44;
         private const int CanvasPadBottom = 10;
 
+        // 托盘菜单使用的食物清单（含真实素材与原有特殊食物）。
+        private static readonly KeyValuePair<EmoteType, string>[] FoodList =
+        {
+            new KeyValuePair<EmoteType, string>(EmoteType.Hay, "🌾 干草"),
+            new KeyValuePair<EmoteType, string>(EmoteType.Parsnip, "🥕 防风草"),
+            new KeyValuePair<EmoteType, string>(EmoteType.Carrot, "🥕 胡萝卜"),
+            new KeyValuePair<EmoteType, string>(EmoteType.Strawberry, "🍓 草莓"),
+            new KeyValuePair<EmoteType, string>(EmoteType.Broccoli, "🥦 西兰花"),
+            new KeyValuePair<EmoteType, string>(EmoteType.Corn, "🌽 玉米"),
+            new KeyValuePair<EmoteType, string>(EmoteType.HotPepper, "🌶️ 辣椒"),
+            new KeyValuePair<EmoteType, string>(EmoteType.Starfruit, "⭐ 星之果实切片"),
+            new KeyValuePair<EmoteType, string>(EmoteType.Wheat, "🌾 小麦"),
+            new KeyValuePair<EmoteType, string>(EmoteType.GiantCauliflower, "🥬 巨型花椰菜"),
+            new KeyValuePair<EmoteType, string>(EmoteType.GiantMelon, "🍈 巨型甜瓜"),
+            new KeyValuePair<EmoteType, string>(EmoteType.GiantPowdermelon, "🍉 巨型粉红瓜"),
+            new KeyValuePair<EmoteType, string>(EmoteType.GiantPumpkin, "🎃 巨型南瓜"),
+            new KeyValuePair<EmoteType, string>(EmoteType.GiantQiFruit, "🔮 巨型齐果"),
+            new KeyValuePair<EmoteType, string>(EmoteType.VoidMayo, "🖤 虚空蛋黄酱"),
+            new KeyValuePair<EmoteType, string>(EmoteType.Stardrop, "★ 星之果实")
+        };
+
         public PetWindow()
         {
+            // 应用图标用杨桃；托盘小图标仍由 UpdateTrayIcon() 按当前宠物生成。
+            _appIcon = LoadAppIcon();
+            if (_appIcon != null) Icon = _appIcon;
+
             Config = PetConfig.Load();
             Stats = InputStats.Load();
             RetroAudio.Enabled = Config.SoundEnabled;
@@ -102,6 +140,8 @@ namespace StardewDesktopPet
             StartPosition = FormStartPosition.Manual;
 
             _bubble = new SpeechBubbleForm();
+            _keyBubble = new SpeechBubbleForm();
+            _keyBubble.Compact = true;
             _foodOverlay = new FoodOverlayForm();
             _foodOverlay.FoodPlaced += OnFoodPlaced;
             _foodOverlay.PlacementCancelled += () =>
@@ -193,7 +233,7 @@ namespace StardewDesktopPet
                 case AIState.Drag: return "被提起来啦";
                 case AIState.Fall: return "自由落体中！";
                 case AIState.Eat: return "大口吃零食中~";
-                case AIState.KeyboardDance: return "在键盘上踩着节拍跳舞！♪";
+                case AIState.KeyboardDance: return "跟着按键冒出字符气泡！";
                 case AIState.Flee: return "受惊逃跑中 🏃";
                 case AIState.FeedApproach: return "冲向美味食物中！";
                 case AIState.Action: return PetActions.GetLabel(_forcedAction) + "中~";
@@ -210,6 +250,17 @@ namespace StardewDesktopPet
         private Point GetPetCenter()
         {
             return new Point((int)_posX + GetWindowWidth() / 2, (int)_posY + CanvasPadTop + GetSpriteHeight() / 2);
+        }
+
+        // 0=下 1=右 2=上 3=左，供多方向精灵图选行。
+        private int GetFacingDirection()
+        {
+            if (Config.FreeRoam && (_state == AIState.Walk || _state == AIState.Flee || _state == AIState.FeedApproach)
+                && Math.Abs(_walkDirY) > Math.Abs(_walkDirX))
+            {
+                return _walkDirY > 0 ? 0 : 2;
+            }
+            return _facingLeft ? 3 : 1;
         }
 
         private void OnTick(object sender, EventArgs e)
@@ -233,6 +284,7 @@ namespace StardewDesktopPet
 
             ProcessGlobalInput();
             UpdatePhysicsAndAI();
+            ProcessBites();
             UpdateParticles();
 
             if (Visible)
@@ -246,14 +298,32 @@ namespace StardewDesktopPet
                 Stats.Save();
             }
 
+            // 同一 tick 内的多次按键合并为一个气泡，不重复弹出。
+            if (_keyTextDirty)
+            {
+                _keyTextDirty = false;
+                if (Config.KeyboardDanceEnabled)
+                {
+                    _keyBubble.ShowMessage(_pendingKeyText, GetKeyBubbleAnchor(), 1900);
+                }
+                _pendingKeyText = null;
+            }
+
             if (_bubble.Visible)
             {
                 _bubble.UpdateAnchor(GetSpeechAnchor());
+                // 对白出现/消失或宠物移动时，按键气泡实时让位到对白上方。
+                if (_keyBubble.Visible) _keyBubble.UpdateAnchor(GetKeyBubbleAnchor());
+            }
+            else if (_keyBubble.Visible)
+            {
+                _keyBubble.UpdateAnchor(GetKeyBubbleAnchor());
             }
         }
 
         private void TriggerLongPressFlee()
         {
+            _bitesRemaining = 0;
             if (Config.Pet == PetType.Furnace)
             {
                 ShowSpeech("炉子是很沉的，搬不动啦~ 试试右边的烧烦恼功能吧！", 2800);
@@ -288,7 +358,8 @@ namespace StardewDesktopPet
         private void ProcessGlobalInput()
         {
             int keys, lc, rc, mc, slot;
-            if (!_inputMonitor.ConsumePending(out keys, out lc, out rc, out mc, out slot))
+            string typedText;
+            if (!_inputMonitor.ConsumePending(out keys, out lc, out rc, out mc, out slot, out typedText))
             {
                 return;
             }
@@ -307,9 +378,15 @@ namespace StardewDesktopPet
             _danceBeatFrame ^= 1;
             _activeKeySlot = slot;
 
-            if (_particles.Count < 4 && _rng.Next(100) < 22)
+            // Show the actual typed characters in a bubble above the pet's head
+            // instead of placing a pixel keyboard under its feet.
+            if (keys > 0 && !string.IsNullOrEmpty(typedText))
             {
-                SpawnParticle(EmoteType.Music);
+                SpawnTextBubble(typedText);
+            }
+            else if ((lc + rc + mc) > 0)
+            {
+                SpawnTextBubble(lc > 0 ? "L" : (rc > 0 ? "R" : "M"));
             }
         }
 
@@ -481,7 +558,7 @@ namespace StardewDesktopPet
                 SpawnParticle(EmoteType.Zzz);
             }
 
-            if (_stateTicksRemaining <= 0)
+            if (_stateTicksRemaining <= 0 && !(_state == AIState.Eat && _bitesRemaining > 0))
             {
                 if (_state == AIState.Eat)
                 {
@@ -511,6 +588,7 @@ namespace StardewDesktopPet
 
         private void ApplyAction(PetAction action, bool manual)
         {
+            _bitesRemaining = 0; // 手动动作会打断未吃完的食物
             // 熔炉是安静的固定伙伴，只让炉火跳动。
             if (Config.Pet == PetType.Furnace)
             {
@@ -616,6 +694,28 @@ namespace StardewDesktopPet
             });
         }
 
+        // 最后一个按键文本；连打时由 OnTick 合并到同一个窗口气泡，避免堆叠。
+        private string _pendingKeyText;
+        private bool _keyTextDirty;
+
+        private void SpawnTextBubble(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            _pendingKeyText = text;
+            _keyTextDirty = true;
+        }
+
+        // 按键气泡锚点：与对白同款木框样式，但排在对白气泡的上方，绝不遮挡对白。
+        private Point GetKeyBubbleAnchor()
+        {
+            Point anchor = GetSpeechAnchor();
+            if (_bubble.Visible && _bubble.BubbleHeight > 0)
+            {
+                anchor.Y -= (_bubble.BubbleHeight + SpeechBubbleForm.AnchorGap + 4);
+            }
+            return anchor;
+        }
+
         private void RenderFrame()
         {
             int w = GetWindowWidth();
@@ -657,7 +757,7 @@ namespace StardewDesktopPet
                 : ((_state == AIState.Walk || _state == AIState.FeedApproach || _state == AIState.Drag || _state == AIState.Happy || _state == AIState.Eat) ? 5 : 10);
             int frameIdx = _state == AIState.Action ? _actionFrame
                 : (_state == AIState.KeyboardDance ? _danceBeatFrame : ((_animCounter / speedDiv) & 1));
-            Bitmap sprite = PixelSprites.GetPetFrame(Config.Pet, anim, frameIdx);
+            Bitmap sprite = PixelSprites.GetPetFrame(Config.Pet, anim, frameIdx, GetFacingDirection());
 
             using (Bitmap canvas = new Bitmap(w, h, PixelFormat.Format32bppArgb))
             using (Graphics g = Graphics.FromImage(canvas))
@@ -679,28 +779,23 @@ namespace StardewDesktopPet
                     }
                 }
 
-                // Draw pixel keyboard underneath pet when dancing on keyboard
+                // Small bounce while reacting to a key press; no keyboard prop under the pet.
                 int petOffsetX = 0;
                 int petOffsetY = 0;
                 if (_state == AIState.KeyboardDance)
                 {
-                    Bitmap kbProp = PixelSprites.GetKeyboardProp(_activeKeySlot);
-                    int kbScale = Math.Max(2, Config.Scale - 1);
-                    int kbW = kbProp.Width * kbScale;
-                    int kbH = kbProp.Height * kbScale;
-                    int kbX = (w - kbW) / 2;
-                    int kbY = CanvasPadTop + spriteH - kbH + Config.Scale;
-                    g.DrawImage(kbProp, kbX, kbY, kbW, kbH);
-
-                    petOffsetX = (_danceBeatFrame == 0 ? -1 : 1) * Math.Max(1, Config.Scale / 2);
-                    petOffsetY = -kbH + (_danceBeatFrame == 1 ? -Config.Scale : 0);
+                    petOffsetX = (_danceBeatFrame == 0 ? -1 : 1) * Math.Max(1, Config.Scale / 4);
+                    petOffsetY = _danceBeatFrame == 0 ? -Math.Max(1, Config.Scale / 2) : 0;
                 }
 
-                // Draw crisp pixel sprite (flipped if facing left)
+                // Draw crisp pixel sprite. Only program-drawn sprites need a horizontal
+                // mirror for left-facing movement: the embedded sheets already contain
+                // dedicated left/right rows, so mirroring them would face the wrong way.
                 int drawX = CanvasPadX + petOffsetX;
                 int drawY = CanvasPadTop + petOffsetY;
                 Rectangle dest = new Rectangle(drawX, drawY, spriteW, spriteH);
-                if (_facingLeft)
+                bool mirror = _facingLeft && !PixelSprites.HasDirectionalSprites(Config.Pet);
+                if (mirror)
                 {
                     g.DrawImage(sprite, new Rectangle(drawX + spriteW, drawY, -spriteW, spriteH));
                 }
@@ -776,33 +871,82 @@ namespace StardewDesktopPet
 
         private void CompleteFoodEat()
         {
-            _state = AIState.Eat;
-            _stateTicksRemaining = 24;
-            int pts = StardewData.GetFoodPoints(Config.Pet, _pendingFoodType);
-            Config.FriendshipPoints += pts;
-            Config.Save();
-            SpawnParticle(_pendingFoodType);
-            RetroAudio.PlayEat();
-            ShowSpeech(StardewData.GetFeedReaction(Config.Pet, _pendingFoodType), 4000);
-            if (_statusCard != null && _statusCard.Visible)
-            {
-                _statusCard.RefreshCard();
-            }
+            BeginEating(_pendingFoodType, 24);
         }
 
         public void FeedPet(EmoteType food)
         {
             if (!Visible) ToggleVisibility();
+            BeginEating(food, 28);
+        }
+
+        // 开始进食：普通食物一口完成；巨型作物分多口，每口单独结算好感度并说话。
+        private void BeginEating(EmoteType food, int eatTicks)
+        {
             _pendingFoodType = food;
             _state = AIState.Eat;
-            _stateTicksRemaining = 28;
-            int pts = StardewData.GetFoodPoints(Config.Pet, food);
+            _bitesRemaining = StardewData.GetBiteCount(food);
+            _biteTotal = _bitesRemaining;
+            _biteTickCounter = 0; // 下一 tick 立即吃第一口
+
+            int totalPoints = StardewData.GetFoodPoints(Config.Pet, food);
+            if (_biteTotal > 1)
+            {
+                _bitePointsPerBite = totalPoints / _biteTotal;
+                _bitePointsLast = totalPoints - _bitePointsPerBite * (_biteTotal - 1);
+                _stateTicksRemaining = eatTicks + _biteTotal * 16;
+                ShowSpeech("哇！好巨大的食物，我分 " + _biteTotal + " 口慢慢吃~", 3000);
+            }
+            else
+            {
+                _bitePointsPerBite = totalPoints;
+                _bitePointsLast = totalPoints;
+                _stateTicksRemaining = eatTicks;
+                // 普通食物走原有即时反馈，ProcessBites 会在下一 tick 完成结算。
+            }
+        }
+
+        // 巨型作物每一口的咀嚼间隔（tick），20 FPS 下约 0.75 秒一口。
+        private const int BiteIntervalTicks = 15;
+
+        private void ProcessBites()
+        {
+            if (_state != AIState.Eat || _bitesRemaining <= 0) return;
+
+            if (_biteTickCounter > 0)
+            {
+                _biteTickCounter--;
+                return;
+            }
+
+            int bite = _biteTotal - _bitesRemaining + 1;
+            int pts = (_bitesRemaining == 1) ? _bitePointsLast : _bitePointsPerBite;
             Config.FriendshipPoints += pts;
             Config.Save();
-            SpawnParticle(food);
-            SpawnParticle(EmoteType.Smile);
+
+            SpawnParticle(_pendingFoodType);
             RetroAudio.PlayEat();
-            ShowSpeech(StardewData.GetFeedReaction(Config.Pet, food), 4000);
+
+            if (_bitesRemaining > 1)
+            {
+                _bitesRemaining--;
+                _biteTickCounter = BiteIntervalTicks;
+                _stateTicksRemaining = Math.Max(_stateTicksRemaining, _bitesRemaining * BiteIntervalTicks + 8);
+                ShowSpeech(StardewData.GetBiteReaction(Config.Pet, _pendingFoodType, bite, _biteTotal), 2400);
+            }
+            else
+            {
+                _bitesRemaining = 0;
+                SpawnParticle(EmoteType.Smile);
+                SpawnParticle(EmoteType.Heart);
+                _stateTicksRemaining = 24;
+                ShowSpeech(StardewData.GetBiteReaction(Config.Pet, _pendingFoodType, bite, _biteTotal), 4000);
+            }
+
+            if (_statusCard != null && _statusCard.Visible)
+            {
+                _statusCard.RefreshCard();
+            }
         }
 
         public void ShowDailyFortune()
@@ -815,6 +959,7 @@ namespace StardewDesktopPet
 
         public void SwitchPet(PetType pet)
         {
+            _bitesRemaining = 0;
             Config.Pet = pet;
             Config.Save();
             UpdateTrayIcon();
@@ -901,6 +1046,7 @@ namespace StardewDesktopPet
             if (Visible)
             {
                 _bubble.Hide();
+                _keyBubble.Hide();
                 _foodOverlay.ClearFood();
                 Hide();
             }
@@ -1019,6 +1165,7 @@ namespace StardewDesktopPet
                 _didDrag = true;
                 _state = AIState.Drag;
                 _velY = 0;
+                _bitesRemaining = 0;
             }
 
             if (_didDrag)
@@ -1105,18 +1252,16 @@ namespace StardewDesktopPet
             });
 
             ToolStripMenuItem placeFeedMenu = new ToolStripMenuItem("🌿 放食物到桌面喂食");
-            placeFeedMenu.DropDownItems.Add("🌾 放置干草（跑去吃）", null, (s, e) => StartFoodPlacement(EmoteType.Hay));
-            placeFeedMenu.DropDownItems.Add("🍓 放置草莓（跑去吃）", null, (s, e) => StartFoodPlacement(EmoteType.Strawberry));
-            placeFeedMenu.DropDownItems.Add("★ 放置星之果实（跑去吃）", null, (s, e) => StartFoodPlacement(EmoteType.Stardrop));
-            placeFeedMenu.DropDownItems.Add("🥕 放置防风草（跑去吃）", null, (s, e) => StartFoodPlacement(EmoteType.Parsnip));
-            menu.Items.Add(placeFeedMenu);
-
             ToolStripMenuItem feedMenu = new ToolStripMenuItem("🍓 直接投喂零食");
-            feedMenu.DropDownItems.Add("🌾 干草 (+12)", null, (s, e) => FeedPet(EmoteType.Hay));
-            feedMenu.DropDownItems.Add("🥕 防风草 (+10)", null, (s, e) => FeedPet(EmoteType.Parsnip));
-            feedMenu.DropDownItems.Add("🍓 草莓 (+15)", null, (s, e) => FeedPet(EmoteType.Strawberry));
-            feedMenu.DropDownItems.Add("★ 星之果实 (+25)", null, (s, e) => FeedPet(EmoteType.Stardrop));
-            feedMenu.DropDownItems.Add("🖤 虚空蛋黄酱", null, (s, e) => FeedPet(EmoteType.VoidMayo));
+            foreach (KeyValuePair<EmoteType, string> kv in FoodList)
+            {
+                EmoteType captured = kv.Key;
+                string label = "放置" + kv.Value + "（跑去吃）";
+                placeFeedMenu.DropDownItems.Add(label, null, (s, e) => StartFoodPlacement(captured));
+                string directLabel = kv.Value + " (+" + StardewData.GetFoodPoints(Config.Pet, captured) + ")";
+                feedMenu.DropDownItems.Add(directLabel, null, (s, e) => FeedPet(captured));
+            }
+            menu.Items.Add(placeFeedMenu);
             menu.Items.Add(feedMenu);
 
             menu.Items.Add("🔮 查看今日占卜", null, (s, e) => ShowDailyFortune());
@@ -1165,7 +1310,7 @@ namespace StardewDesktopPet
             _miClickThrough = new ToolStripMenuItem("👻 鼠标穿透", null, (s, e) => SetClickThroughEnabled(!Config.ClickThrough));
             menu.Items.Add(_miClickThrough);
 
-            _miKeyboardDance = new ToolStripMenuItem("⌨️ 键鼠共舞效果", null, (s, e) =>
+            _miKeyboardDance = new ToolStripMenuItem("💬 按键字符气泡", null, (s, e) =>
             {
                 Config.KeyboardDanceEnabled = !Config.KeyboardDanceEnabled;
                 Config.Save();
@@ -1242,6 +1387,15 @@ namespace StardewDesktopPet
             }
         }
 
+        // 主程序图标：从嵌入的杨桃 ICO 加载，与托盘图标逻辑完全分开。
+        private static Icon LoadAppIcon()
+        {
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Starfruit.ico"))
+            {
+                return stream == null ? null : new Icon(stream);
+            }
+        }
+
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
 
@@ -1293,12 +1447,14 @@ namespace StardewDesktopPet
                 _breakTimer.Dispose();
                 _inputMonitor.Dispose();
                 _bubble.Dispose();
+                _keyBubble.Dispose();
                 _foodOverlay.Dispose();
                 if (_statusCard != null) _statusCard.Dispose();
                 if (_statsForm != null) _statsForm.Dispose();
                 if (_settingsForm != null) _settingsForm.Dispose();
                 if (_furnaceForm != null) _furnaceForm.Dispose();
                 _trayIcon.Dispose();
+                if (_appIcon != null) _appIcon.Dispose();
                 _menu.Dispose();
             }
             base.Dispose(disposing);

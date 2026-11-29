@@ -47,6 +47,18 @@ namespace StardewDesktopPet
             get { return true; }
         }
 
+        // 气泡底边与锚点的垂直间距；按键气泡避让对白时复用同一套几何。
+        public const int AnchorGap = 4;
+
+        // 按键气泡沿用对白木框样式，只切换为更紧凑的尺寸。
+        public bool Compact { get; set; }
+
+        // 当前气泡像素高度（未渲染时为 0），供上层气泡计算堆叠位置。
+        public int BubbleHeight
+        {
+            get { return _cachedBitmap == null ? 0 : _cachedBitmap.Height; }
+        }
+
         public void ShowMessage(string text, Point anchorTopCenter, int durationMs = 3600)
         {
             if (string.IsNullOrEmpty(text)) return;
@@ -98,19 +110,46 @@ namespace StardewDesktopPet
                 _cachedBitmap.Dispose();
                 _cachedBitmap = null;
             }
+            _cachedBitmap = Compact ? RenderCompactBubble(_message) : RenderBubble(_message);
+        }
 
-            using (Font font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold))
+        // 对白气泡：保持原有木框尺寸和字号。
+        public static Bitmap RenderBubble(string message)
+        {
+            return RenderBubbleInternal(message, false);
+        }
+
+        // 按键气泡：同一套木框/配色，但缩小字号、留白和最小尺寸。
+        public static Bitmap RenderCompactBubble(string message)
+        {
+            return RenderBubbleInternal(message, true);
+        }
+
+        private static Bitmap RenderBubbleInternal(string message, bool compact)
+        {
+            float fontSize = compact ? 8.25f : 9.5f;
+            int maxTextWidth = compact ? 120 : 230;
+            int padX = compact ? 7 : 14;
+            int padY = compact ? 4 : 10;
+            int tailH = compact ? 5 : 8;
+            int minWidth = compact ? 40 : 90;
+            int minBoxHeight = compact ? 22 : 36;
+            int shadowOffset = compact ? 2 : 3;
+            int innerInset = compact ? 3 : 4;
+            int tailHalfWidth = compact ? 5 : 7;
+            int tailInnerHalfWidth = compact ? 3 : 5;
+            int tailInnerBaseOffset = compact ? 3 : 4;
+            int tailInnerTipOffset = compact ? 3 : 4;
+
+            using (Font font = new Font("Microsoft YaHei", fontSize, FontStyle.Bold))
             using (Bitmap tmp = new Bitmap(1, 1))
             using (Graphics gMeasure = Graphics.FromImage(tmp))
             {
                 gMeasure.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                SizeF textSize = gMeasure.MeasureString(_message, font, 230);
+                SizeF textSize = gMeasure.MeasureString(message, font, maxTextWidth);
 
-                int padX = 14;
-                int padY = 10;
-                int tailH = 8;
-                int w = Math.Max(90, (int)Math.Ceiling(textSize.Width) + padX * 2);
-                int h = Math.Max(36, (int)Math.Ceiling(textSize.Height) + padY * 2) + tailH;
+                int w = Math.Max(minWidth, (int)Math.Ceiling(textSize.Width) + padX * 2);
+                int h = Math.Max(minBoxHeight, (int)Math.Ceiling(textSize.Height) + padY * 2) + tailH;
 
                 Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
                 using (Graphics g = Graphics.FromImage(bmp))
@@ -123,7 +162,8 @@ namespace StardewDesktopPet
                     // Soft drop shadow
                     using (SolidBrush shadow = new SolidBrush(Color.FromArgb(65, 30, 15, 5)))
                     {
-                        g.FillRectangle(shadow, 3, 3, w - 4, boxH - 1);
+                        g.FillRectangle(shadow, shadowOffset, shadowOffset,
+                            w - shadowOffset - 1, boxH - 1);
                     }
 
                     // Outer dark wood border
@@ -142,14 +182,17 @@ namespace StardewDesktopPet
                     // Inner warm parchment
                     using (SolidBrush parchment = new SolidBrush(ColorTranslator.FromHtml("#FCD89D")))
                     {
-                        g.FillRectangle(parchment, 4, 4, w - 9, boxH - 8);
+                        g.FillRectangle(parchment, innerInset, innerInset,
+                            w - innerInset * 2 - 1, boxH - innerInset * 2);
                     }
 
                     // Inner light bevel
                     using (Pen highlight = new Pen(ColorTranslator.FromHtml("#FFEAC2"), 1))
                     {
-                        g.DrawLine(highlight, 4, 4, w - 6, 4);
-                        g.DrawLine(highlight, 4, 4, 4, boxH - 5);
+                        g.DrawLine(highlight, innerInset, innerInset,
+                            w - innerInset - 2, innerInset);
+                        g.DrawLine(highlight, innerInset, innerInset,
+                            innerInset, boxH - innerInset - 1);
                     }
 
                     // Speech pointer tail
@@ -159,15 +202,15 @@ namespace StardewDesktopPet
                     {
                         Point[] outerTri =
                         {
-                            new Point(cx - 7, boxH - 2),
-                            new Point(cx + 7, boxH - 2),
+                            new Point(cx - tailHalfWidth, boxH - 2),
+                            new Point(cx + tailHalfWidth, boxH - 2),
                             new Point(cx, h - 1)
                         };
                         Point[] innerTri =
                         {
-                            new Point(cx - 5, boxH - 4),
-                            new Point(cx + 5, boxH - 4),
-                            new Point(cx, h - 4)
+                            new Point(cx - tailInnerHalfWidth, boxH - tailInnerBaseOffset),
+                            new Point(cx + tailInnerHalfWidth, boxH - tailInnerBaseOffset),
+                            new Point(cx, h - tailInnerTipOffset)
                         };
                         g.FillPolygon(outerWood, outerTri);
                         g.FillPolygon(parchment, innerTri);
@@ -176,17 +219,18 @@ namespace StardewDesktopPet
                     // Text
                     using (SolidBrush textBrush = new SolidBrush(ColorTranslator.FromHtml("#4A220A")))
                     {
-                        RectangleF rect = new RectangleF(padX, padY, w - padX * 2, boxH - padY * 2 + 2);
+                        RectangleF rect = new RectangleF(padX, padY,
+                            w - padX * 2, boxH - padY * 2 + 2);
                         StringFormat sf = new StringFormat
                         {
                             Alignment = StringAlignment.Center,
                             LineAlignment = StringAlignment.Center
                         };
-                        g.DrawString(_message, font, textBrush, rect, sf);
+                        g.DrawString(message, font, textBrush, rect, sf);
                     }
                 }
 
-                _cachedBitmap = bmp;
+                return bmp;
             }
         }
 
@@ -196,7 +240,7 @@ namespace StardewDesktopPet
 
             Screen scr = Screen.FromPoint(_anchorTopCenter);
             int x = _anchorTopCenter.X - _cachedBitmap.Width / 2;
-            int y = _anchorTopCenter.Y - _cachedBitmap.Height - 4;
+            int y = _anchorTopCenter.Y - _cachedBitmap.Height - AnchorGap;
 
             if (x < scr.WorkingArea.Left + 4) x = scr.WorkingArea.Left + 4;
             if (x + _cachedBitmap.Width > scr.WorkingArea.Right - 4)

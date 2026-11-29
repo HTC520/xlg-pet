@@ -141,10 +141,10 @@ namespace StardewDesktopPet
             };
             Controls.Add(lblFeed);
 
-            AddFeedButton("防风草", EmoteType.Parsnip, 20, 218);
+            AddFeedButton("胡萝卜", EmoteType.Carrot, 20, 218);
             AddFeedButton("草莓", EmoteType.Strawberry, 105, 218);
-            AddFeedButton("星之果实", EmoteType.Stardrop, 190, 218);
-            AddFeedButton("虚空蛋黄酱", EmoteType.VoidMayo, 275, 218);
+            AddFeedButton("玉米", EmoteType.Corn, 190, 218);
+            AddFeedButton("星之果实", EmoteType.Stardrop, 275, 218);
 
             // Quick Actions
             Button btnPet = CreateWoodenButton("💕 摸摸头", 20, 268, 104);

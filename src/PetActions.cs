@@ -43,8 +43,8 @@ namespace StardewDesktopPet
         public static PetAction[] GetAvailable(PetType pet)
         {
             if (pet == PetType.Furnace) return FurnaceActions;
-            if (pet == PetType.FarmCat) return CatActions;
-            if (pet == PetType.Sebastian || pet == PetType.Emily || pet == PetType.Abigail) return HumanActions;
+            if (pet == PetType.FarmCat || pet == PetType.FarmDog) return CatActions;
+            if (PixelSprites.IsHuman(pet)) return HumanActions;
             return LegacyActions;
         }
 
@@ -116,6 +116,10 @@ namespace StardewDesktopPet
         public static string GetSpeech(PetType pet, PetAction action)
         {
             string name = PixelSprites.GetPetDisplayName(pet);
+            if (pet == PetType.Penny && action == PetAction.Coffee)
+                return "喝口茶歇一会儿，待会儿还要备课呢~";
+            if (pet == PetType.Penny && action == PetAction.Sit)
+                return "坐下来翻本书，安静陪你工作。";
             switch (action)
             {
                 case PetAction.Walk: return "出去溜达一圈，看看镇上有什么新鲜事~";
@@ -137,7 +141,7 @@ namespace StardewDesktopPet
         {
             if (pet == PetType.Furnace) return PetAction.Idle;
 
-            if (pet == PetType.FarmCat)
+            if (pet == PetType.FarmCat || pet == PetType.FarmDog)
             {
                 if (current == PetAction.Walk || current == PetAction.Idle)
                 {
@@ -156,7 +160,7 @@ namespace StardewDesktopPet
                 return PickWeighted(common, commonWeights, rng);
             }
 
-            if (pet == PetType.Sebastian || pet == PetType.Emily || pet == PetType.Abigail)
+            if (PixelSprites.IsHuman(pet))
             {
                 if (current == PetAction.Walk || current == PetAction.Idle || current == PetAction.Sit)
                 {
@@ -188,7 +192,7 @@ namespace StardewDesktopPet
         // 双击宠物时优先展示角色特色动作（对应参考仓库的 doubleClickActions）。
         public static PetAction PickDoubleClickAction(PetType pet, Random rng)
         {
-            if (pet == PetType.FarmCat)
+            if (pet == PetType.FarmCat || pet == PetType.FarmDog)
             {
                 return PickWeighted(
                     new[] { PetAction.Lick, PetAction.LieDown, PetAction.Sleep, PetAction.Happy },
@@ -198,7 +202,11 @@ namespace StardewDesktopPet
             {
                 return PickWeighted(new[] { PetAction.Coffee, PetAction.Sit, PetAction.LookUp }, new[] { 50, 30, 20 }, rng);
             }
-            if (pet == PetType.Emily || pet == PetType.Abigail)
+            if (pet == PetType.Penny)
+            {
+                return PickWeighted(new[] { PetAction.Sit, PetAction.LookUp, PetAction.Coffee }, new[] { 45, 35, 20 }, rng);
+            }
+            if (pet == PetType.Emily || pet == PetType.Abigail || pet == PetType.Haley)
             {
                 return PickWeighted(new[] { PetAction.Dance, PetAction.Happy, PetAction.Sit }, new[] { 55, 25, 20 }, rng);
             }

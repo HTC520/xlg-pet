@@ -58,6 +58,8 @@ namespace StardewDesktopPet
         private int _pendingRightClicks;
         private int _pendingMiddleClicks;
         private int _lastKeySlot;
+        private readonly object _textLock = new object();
+        private string _pendingText = string.Empty;
 
         public bool IsInstalled
         {
@@ -82,15 +84,57 @@ namespace StardewDesktopPet
             }
         }
 
-        public bool ConsumePending(out int keys, out int leftClicks, out int rightClicks, out int middleClicks, out int keySlot)
+        public bool ConsumePending(out int keys, out int leftClicks, out int rightClicks, out int middleClicks, out int keySlot, out string typedText)
         {
             keys = Interlocked.Exchange(ref _pendingKeys, 0);
             leftClicks = Interlocked.Exchange(ref _pendingLeftClicks, 0);
             rightClicks = Interlocked.Exchange(ref _pendingRightClicks, 0);
             middleClicks = Interlocked.Exchange(ref _pendingMiddleClicks, 0);
             keySlot = _lastKeySlot;
+            lock (_textLock)
+            {
+                typedText = _pendingText;
+                _pendingText = string.Empty;
+            }
             return (keys + leftClicks + rightClicks + middleClicks) > 0;
         }
+
+        private static string KeyToText(uint vk)
+        {
+            if (vk >= 0x41 && vk <= 0x5A) return ((char)(vk + 32)).ToString();
+            if (vk >= 0x30 && vk <= 0x39) return ((char)vk).ToString();
+            if (vk == 0x20) return "Space";
+            if (vk == 0x0D) return "Enter";
+            if (vk == 0x08) return "Backspace";
+            if (vk == 0x09) return "Tab";
+            if (vk == 0x1B) return "Esc";
+            if (vk == 0x25) return "←";
+            if (vk == 0x26) return "↑";
+            if (vk == 0x27) return "→";
+            if (vk == 0x28) return "↓";
+            if (vk >= 0x70 && vk <= 0x7B) return "F" + (vk - 0x6F);
+            if (vk >= 0xA0 && vk <= 0xA5) return "Shift";
+            if (vk == 0x14) return "Caps";
+            if (vk == 0x11) return "Ctrl";
+            if (vk == 0x12) return "Alt";
+            if (vk == 0x2D) return "Ins";
+            if (vk == 0x2E) return "Del";
+            if (vk == 0x24) return "Home";
+            if (vk == 0x23) return "End";
+            if (vk == 0x21) return "PgUp";
+            if (vk == 0x22) return "PgDn";
+
+            int mapped = MapVirtualKey(vk, 2); // MAPVK_VK_TO_CHAR
+            if (mapped > 0 && mapped < 0x10000)
+            {
+                char ch = (char)mapped;
+                if (!char.IsControl(ch)) return ch.ToString();
+            }
+            return "Key";
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern int MapVirtualKey(uint uCode, uint uMapType);
 
         private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
@@ -105,6 +149,15 @@ namespace StardewDesktopPet
                     {
                         Interlocked.Increment(ref _pendingKeys);
                         _lastKeySlot = (int)(kbd.vkCode % 3);
+                        string text = KeyToText(kbd.vkCode);
+                        lock (_textLock)
+                        {
+                            if (_pendingText.Length >= 8)
+                            {
+                                _pendingText = _pendingText.Substring(_pendingText.Length - 6);
+                            }
+                            _pendingText += text;
+                        }
                     }
                 }
                 else if (msg == WM_KEYUP || msg == WM_SYSKEYUP)

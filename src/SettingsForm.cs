@@ -112,7 +112,7 @@ namespace StardewDesktopPet
             cbClickThrough.CheckedChanged += (s, e) => _ownerPet.SetClickThroughEnabled(cbClickThrough.Checked);
             y += 30;
 
-            CheckBox cbKbDance = AddCheck("敲击键盘/鼠标时在像素键盘上跳舞", cfg.KeyboardDanceEnabled, 22, y);
+            CheckBox cbKbDance = AddCheck("敲击键盘/鼠标时头顶冒出字符气泡", cfg.KeyboardDanceEnabled, 22, y);
             cbKbDance.CheckedChanged += (s, e) =>
             {
                 cfg.KeyboardDanceEnabled = cbKbDance.Checked;

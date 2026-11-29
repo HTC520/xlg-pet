@@ -2,24 +2,31 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.IO;
+using System.Reflection;
 
 namespace StardewDesktopPet
 {
+    // 仅保留 assets/ 中提供真实素材的角色（熔炉也算，有 furnace.png）。
     public enum PetType
     {
-        JunimoGreen,
-        JunimoPink,
-        JunimoBlue,
-        JunimoYellow,
-        JunimoPurple,
         BlueChicken,
         WhiteChicken,
-        SlimeGreen,
-        Krobus,
+        GoldenChicken,
+        VoidChicken,
+        Duck,
+        Rabbit,
+        Goat,
+        Sheep,
+        WhiteCow,
+        Ostrich,
         FarmCat,
+        FarmDog,
         Sebastian,
         Emily,
         Abigail,
+        Haley,
+        Penny,
         Furnace
     }
 
@@ -52,55 +59,96 @@ namespace StardewDesktopPet
         Hay,
         Ellipsis,
         Dizzy,
-        Smile
+        Smile,
+        // 用户提供的真实食物素材（assets/food）
+        Broccoli,
+        Carrot,
+        Corn,
+        HotPepper,
+        Starfruit,
+        Wheat,
+        GiantCauliflower,
+        GiantMelon,
+        GiantPowdermelon,
+        GiantPumpkin,
+        GiantQiFruit
     }
 
     public static class PixelSprites
     {
         private static readonly Dictionary<string, Bitmap> Cache = new Dictionary<string, Bitmap>();
+        private static readonly Dictionary<string, Bitmap> SheetCache = new Dictionary<string, Bitmap>();
 
         public static string GetPetDisplayName(PetType pet)
         {
             switch (pet)
             {
-                case PetType.JunimoGreen: return "祝尼魔 · 苹果绿";
-                case PetType.JunimoPink: return "祝尼魔 · 草莓粉";
-                case PetType.JunimoBlue: return "祝尼魔 · 蓝莓蓝";
-                case PetType.JunimoYellow: return "祝尼魔 · 柠檬黄";
-                case PetType.JunimoPurple: return "祝尼魔 · 葡萄紫";
                 case PetType.BlueChicken: return "谢恩的蓝鸡";
                 case PetType.WhiteChicken: return "鹈鹕镇白鸡";
-                case PetType.SlimeGreen: return "果冻史莱姆";
-                case PetType.Krobus: return "科罗布斯";
+                case PetType.GoldenChicken: return "黄金鸡";
+                case PetType.VoidChicken: return "虚空鸡";
+                case PetType.Duck: return "农场鸭子";
+                case PetType.Rabbit: return "农场兔子";
+                case PetType.Goat: return "农场山羊";
+                case PetType.Sheep: return "农场绵羊";
+                case PetType.WhiteCow: return "农场白牛";
+                case PetType.Ostrich: return "农场鸵鸟";
                 case PetType.FarmCat: return "农场猫猫";
+                case PetType.FarmDog: return "农场小狗";
                 case PetType.Sebastian: return "塞巴斯蒂安";
                 case PetType.Emily: return "艾米丽";
                 case PetType.Abigail: return "阿比盖尔";
+                case PetType.Haley: return "海莉";
+                case PetType.Penny: return "佩妮";
                 case PetType.Furnace: return "熔炉 · 烧掉烦恼";
-                default: return "祝尼魔";
+                default: return "农场白鸡";
             }
         }
 
         public static int GetFrameWidth(PetType pet)
         {
-            return pet == PetType.Furnace ? 32 : 16;
+            // 猫狗、大型农场动物（山羊/绵羊/牛/鸵鸟）素材是 32×32/帧；其余是 16 宽。
+            return pet == PetType.FarmCat || pet == PetType.FarmDog || IsBigFarmAnimal(pet) ? 32 : 16;
         }
 
         public static int GetFrameHeight(PetType pet)
         {
+            // 猫狗、大型农场动物、人物、熔炉是 32 高；小鸡/鸭/兔是 16 高。
+            return pet == PetType.FarmCat || pet == PetType.FarmDog || IsBigFarmAnimal(pet) ||
+                   IsHuman(pet) || pet == PetType.Furnace ? 32 : 16;
+        }
+
+        // 人物共用 16×32 精灵表和同一组动作，双击特色动作再单独区分。
+        public static bool IsHuman(PetType pet)
+        {
             return pet == PetType.Sebastian || pet == PetType.Emily ||
-                   pet == PetType.Abigail || pet == PetType.Furnace ? 32 : 16;
+                   pet == PetType.Abigail || pet == PetType.Haley || pet == PetType.Penny;
+        }
+
+        // 8 列动物（山羊/绵羊/牛/鸵鸟）：每方向 2 帧，一行一个方向。
+        private static bool IsBigFarmAnimal(PetType pet)
+        {
+            return pet == PetType.Goat || pet == PetType.Sheep ||
+                   pet == PetType.WhiteCow || pet == PetType.Ostrich;
+        }
+
+        // 4 列小鸡/鸭/兔：行0-3 四方向，行4+ 站立/进食等。
+        private static bool IsSmallFarmAnimal(PetType pet)
+        {
+            return pet == PetType.WhiteChicken || pet == PetType.BlueChicken ||
+                   pet == PetType.GoldenChicken || pet == PetType.VoidChicken ||
+                   pet == PetType.Duck || pet == PetType.Rabbit;
         }
 
         private static bool SupportsAnim(PetType pet, PetAnim anim)
         {
             if (pet == PetType.Furnace) return anim == PetAnim.Idle || anim == PetAnim.Happy || anim == PetAnim.Sleep;
-            if (pet == PetType.FarmCat) return true;
-            if (pet == PetType.Sebastian || pet == PetType.Emily || pet == PetType.Abigail)
+            if (pet == PetType.FarmCat || pet == PetType.FarmDog) return true;
+            if (IsHuman(pet))
             {
                 return anim == PetAnim.Idle || anim == PetAnim.Walk || anim == PetAnim.Happy ||
                        anim == PetAnim.Dance || anim == PetAnim.Sit || anim == PetAnim.LookUp ||
-                       anim == PetAnim.Coffee;
+                       anim == PetAnim.Coffee || anim == PetAnim.Sleep;
             }
             return anim == PetAnim.Idle || anim == PetAnim.Walk || anim == PetAnim.Happy ||
                    anim == PetAnim.Sleep || anim == PetAnim.Drag || anim == PetAnim.Eat;
@@ -109,9 +157,9 @@ namespace StardewDesktopPet
         private static PetAnim FallbackAnim(PetType pet, PetAnim anim)
         {
             if (pet == PetType.Furnace) return PetAnim.Idle;
-            if (pet == PetType.Sebastian || pet == PetType.Emily || pet == PetType.Abigail)
+            if (IsHuman(pet))
             {
-                if (anim == PetAnim.Sleep || anim == PetAnim.LieDown || anim == PetAnim.Drag) return PetAnim.Sit;
+                if (anim == PetAnim.LieDown || anim == PetAnim.Drag) return PetAnim.Sit;
                 if (anim == PetAnim.Lick || anim == PetAnim.Eat) return PetAnim.Coffee;
                 return PetAnim.Idle;
             }
@@ -122,16 +170,302 @@ namespace StardewDesktopPet
             return PetAnim.Idle;
         }
 
-        public static Bitmap GetPetFrame(PetType pet, PetAnim anim, int frameIndex)
+        private static Bitmap GetSheet(string resourceName)
+        {
+            Bitmap sheet;
+            if (SheetCache.TryGetValue(resourceName, out sheet))
+            {
+                return sheet;
+            }
+
+            Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName);
+            if (stream == null)
+            {
+                SheetCache[resourceName] = null;
+                return null;
+            }
+
+            using (stream)
+            {
+                sheet = new Bitmap(stream);
+            }
+            SheetCache[resourceName] = sheet;
+            return sheet;
+        }
+
+        private static Bitmap CropFrame(string resourceName, int frameW, int frameH, int col, int row)
+        {
+            Bitmap sheet = GetSheet(resourceName);
+            if (sheet == null) return null;
+            if (col < 0 || row < 0 || (col + 1) * frameW > sheet.Width || (row + 1) * frameH > sheet.Height)
+            {
+                return null;
+            }
+
+            Bitmap frame = new Bitmap(frameW, frameH, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(frame))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                g.DrawImage(sheet, new Rectangle(0, 0, frameW, frameH),
+                    new Rectangle(col * frameW, row * frameH, frameW, frameH), GraphicsUnit.Pixel);
+            }
+            return frame;
+        }
+
+        // 返回该角色使用的嵌入素材名（无素材返回 null，回退到程序化像素图）。
+        private static string GetAssetName(PetType pet)
+        {
+            switch (pet)
+            {
+                case PetType.WhiteChicken: return "white_chicken.png";
+                case PetType.BlueChicken: return "Blue Chicken.png";
+                case PetType.GoldenChicken: return "Golden Chicken.png";
+                case PetType.VoidChicken: return "Void Chicken.png";
+                case PetType.Duck: return "Duck.png";
+                case PetType.Rabbit: return "Rabbit.png";
+                case PetType.Goat: return "Goat.png";
+                case PetType.Sheep: return "Sheep.png";
+                case PetType.WhiteCow: return "White Cow.png";
+                case PetType.Ostrich: return "Ostrich.png";
+                case PetType.FarmCat: return "cat2.png";
+                case PetType.FarmDog: return "dog3.png";
+                case PetType.Sebastian: return "Sebastian.png";
+                case PetType.Emily: return "Emily.png";
+                case PetType.Abigail: return "Abigail.png";
+                case PetType.Haley: return "Haley.png";
+                case PetType.Penny: return "Penny.png";
+                case PetType.Furnace: return "furnace.png";
+                default: return null;
+            }
+        }
+
+        // 使用用户提供的真实精灵图；返回 false 时回退到程序化像素图。
+        private static bool TryGetAssetFrame(PetType pet, PetAnim anim, int frame, int direction, out Bitmap result)
+        {
+            result = null;
+            string resource = GetAssetName(pet);
+            if (resource == null) return false;
+
+            int fw = GetFrameWidth(pet);
+            int fh = GetFrameHeight(pet);
+            int row;
+            int col = frame;
+
+            if (pet == PetType.Furnace)
+            {
+                row = 0;
+                col = frame & 1;
+            }
+            else if (IsSmallFarmAnimal(pet))
+            {
+                // 4列×7/14行：行0-3 走路(下/右/上/左)，行4-5 站立，行6 进食；鸭子行更多。
+                if (anim == PetAnim.Eat)
+                {
+                    row = 6;
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.Sleep)
+                {
+                    row = 5;
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.Happy)
+                {
+                    row = 4;
+                    col = 2 + (frame & 1);
+                }
+                else if (anim == PetAnim.Walk)
+                {
+                    row = DirectionRow(direction);
+                    col = frame & 1;
+                }
+                else
+                {
+                    // 站立：面朝前用行4，面朝后/侧用行5，列随朝向。
+                    row = (direction == 2) ? 5 : 4;
+                    col = (direction == 1 || direction == 3) ? 2 + (frame & 1) : (frame & 1);
+                }
+            }
+            else if (IsBigFarmAnimal(pet))
+            {
+                // 32×32 帧，4列×5行：行0=下/行1=左/行2=右/行3=上，列0-3 为动画帧；行4 站立。
+                if (anim == PetAnim.Sleep || anim == PetAnim.LieDown)
+                {
+                    row = 4;
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.Happy || anim == PetAnim.Eat)
+                {
+                    row = 4;
+                    col = 2 + (frame & 1);
+                }
+                else if (anim == PetAnim.Walk)
+                {
+                    row = BigAnimalRow(direction);
+                    col = frame & 1;
+                }
+                else
+                {
+                    row = BigAnimalRow(direction);
+                    col = 2 + (frame & 1);
+                }
+            }
+            else if (pet == PetType.FarmCat || pet == PetType.FarmDog)
+            {
+                // 猫 32×32 4列×8行；狗 4列×9行。行0-3 走路，后续动作行。
+                bool dog = pet == PetType.FarmDog;
+                if (anim == PetAnim.Lick || anim == PetAnim.Eat)
+                {
+                    row = 5;
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.LieDown)
+                {
+                    row = 6;
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.Sleep)
+                {
+                    row = dog ? 7 : 7;
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.Happy || anim == PetAnim.Dance)
+                {
+                    row = 4;
+                    col = 2 + (frame & 1);
+                }
+                else if (anim == PetAnim.LookUp)
+                {
+                    row = 2;
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.Walk)
+                {
+                    row = DirectionRow(direction);
+                    col = frame & 1;
+                }
+                else
+                {
+                    row = 4;
+                    col = frame & 1;
+                }
+            }
+            else if (IsHuman(pet))
+            {
+                // 人物 16×32 4列×N行：行0-3 走路(下/左/右/上)，行4+ 丰富动作。
+                if (anim == PetAnim.Walk)
+                {
+                    row = DirectionRow(direction);
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.Dance)
+                {
+                    row = 8;
+                    col = 2 + (frame & 1);
+                }
+                else if (anim == PetAnim.Happy)
+                {
+                    row = 4;
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.Coffee || anim == PetAnim.Eat || anim == PetAnim.Lick)
+                {
+                    row = 6;
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.LookUp)
+                {
+                    row = 3;
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.Sleep)
+                {
+                    row = 9;
+                    col = frame & 1;
+                }
+                else if (anim == PetAnim.Sit)
+                {
+                    row = 7;
+                    col = frame & 1;
+                }
+                else
+                {
+                    row = 0;
+                    col = 0;
+                }
+            }
+            else
+            {
+                return false;
+            }
+
+            result = CropFrame(resource, fw, fh, col, row);
+            return result != null;
+        }
+
+        private static int DirectionRow(int direction)
+        {
+            if (direction == 1) return 1;
+            if (direction == 2) return 2;
+            if (direction == 3) return 3;
+            return 0;
+        }
+
+        // 大型农场动物表方向顺序：下0 / 左1 / 右2 / 上3（与其他表的下右左上不同）。
+        private static int BigAnimalRow(int direction)
+        {
+            if (direction == 1) return 2; // 右 -> 行2
+            if (direction == 2) return 3; // 上 -> 行3
+            if (direction == 3) return 1; // 左 -> 行1
+            return 0;                     // 下 -> 行0
+        }
+
+        // 这些角色使用参考仓库的原生精灵图，自带四个方向的帧。
+        // 绘制时不能再按 _facingLeft 做水平镜像，否则朝左的帧会被翻回朝右，看起来像倒着走。
+        public static bool HasDirectionalSprites(PetType pet)
+        {
+            // 所有使用原生四方向精灵图的角色都不需要额外水平镜像。
+            return GetAssetName(pet) != null;
+        }
+
+        public static bool HasEmbeddedSprites()
+        {
+            string[] names =
+            {
+                "white_chicken.png", "Blue Chicken.png", "Golden Chicken.png", "Void Chicken.png",
+                "Duck.png", "Rabbit.png", "Goat.png", "Sheep.png", "White Cow.png", "Ostrich.png",
+                "cat2.png", "dog3.png", "Sebastian.png", "Emily.png", "Abigail.png", "Haley.png",
+                "Penny.png", "furnace.png",
+                "Broccoli.png", "Carrot.png", "Corn.png", "Hot_Pepper.png", "Parsnip.png",
+                "Starfruit.png", "Strawberry.png", "Wheat.png",
+                "Giant_Cauliflower.png", "Giant_Melon.png", "Giant_Powdermelon.png",
+                "Giant_Pumpkin.png", "Giant_Qi_Fruit.png"
+            };
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (GetSheet(names[i]) == null) return false;
+            }
+            return true;
+        }
+
+        public static Bitmap GetPetFrame(PetType pet, PetAnim anim, int frameIndex, int direction = 0)
         {
             if (!SupportsAnim(pet, anim)) anim = FallbackAnim(pet, anim);
 
             int frame = frameIndex & 1;
-            string key = string.Format("{0}_{1}_{2}", pet, anim, frame);
+            string key = string.Format("{0}_{1}_{2}_{3}", pet, anim, frame, direction);
             Bitmap bmp;
             if (Cache.TryGetValue(key, out bmp))
             {
                 return bmp;
+            }
+
+            Bitmap assetFrame;
+            if (TryGetAssetFrame(pet, anim, frame, direction, out assetFrame))
+            {
+                Cache[key] = assetFrame;
+                return assetFrame;
             }
 
             string[] grid;
@@ -139,26 +473,6 @@ namespace StardewDesktopPet
 
             switch (pet)
             {
-                case PetType.JunimoGreen:
-                    palette = CreateJunimoPalette("#6CD44C", "#429E2D", "#9DF57A");
-                    grid = GetJunimoGrid(anim, frame);
-                    break;
-                case PetType.JunimoPink:
-                    palette = CreateJunimoPalette("#F2799E", "#C44970", "#FFB0C8");
-                    grid = GetJunimoGrid(anim, frame);
-                    break;
-                case PetType.JunimoBlue:
-                    palette = CreateJunimoPalette("#5CA2F5", "#356FC2", "#99CAFF");
-                    grid = GetJunimoGrid(anim, frame);
-                    break;
-                case PetType.JunimoYellow:
-                    palette = CreateJunimoPalette("#F5D142", "#C79B1C", "#FFF28C");
-                    grid = GetJunimoGrid(anim, frame);
-                    break;
-                case PetType.JunimoPurple:
-                    palette = CreateJunimoPalette("#AC72EB", "#7741BA", "#D4A8FF");
-                    grid = GetJunimoGrid(anim, frame);
-                    break;
                 case PetType.BlueChicken:
                     palette = CreateChickenPalette("#60A3EB", "#3874BA", "#9BCEFF");
                     grid = GetChickenGrid(anim, frame);
@@ -166,14 +480,6 @@ namespace StardewDesktopPet
                 case PetType.WhiteChicken:
                     palette = CreateChickenPalette("#FFF9EE", "#D9CEB8", "#FFFFFF");
                     grid = GetChickenGrid(anim, frame);
-                    break;
-                case PetType.SlimeGreen:
-                    palette = CreateSlimePalette();
-                    grid = GetSlimeGrid(anim, frame);
-                    break;
-                case PetType.Krobus:
-                    palette = CreateKrobusPalette();
-                    grid = GetKrobusGrid(anim, frame);
                     break;
                 case PetType.FarmCat:
                     palette = CreateCatPalette();
@@ -196,13 +502,59 @@ namespace StardewDesktopPet
                     grid = GetFurnaceGrid(anim, frame);
                     break;
                 default:
-                    palette = CreateJunimoPalette("#6CD44C", "#429E2D", "#9DF57A");
-                    grid = GetJunimoGrid(anim, frame);
+                    palette = CreateChickenPalette("#FFF9EE", "#D9CEB8", "#FFFFFF");
+                    grid = GetChickenGrid(anim, frame);
                     break;
             }
 
             bmp = RenderGrid(grid, palette, GetFrameWidth(pet), GetFrameHeight(pet));
             Cache[key] = bmp;
+            return bmp;
+        }
+
+        // 食物素材所在的嵌入资源名（无对应素材返回 null）。
+        private static string GetFoodAssetName(EmoteType emote)
+        {
+            switch (emote)
+            {
+                case EmoteType.Parsnip: return "Parsnip.png";
+                case EmoteType.Strawberry: return "Strawberry.png";
+                case EmoteType.Broccoli: return "Broccoli.png";
+                case EmoteType.Carrot: return "Carrot.png";
+                case EmoteType.Corn: return "Corn.png";
+                case EmoteType.HotPepper: return "Hot_Pepper.png";
+                case EmoteType.Starfruit: return "Starfruit.png";
+                case EmoteType.Wheat: return "Wheat.png";
+                case EmoteType.GiantCauliflower: return "Giant_Cauliflower.png";
+                case EmoteType.GiantMelon: return "Giant_Melon.png";
+                case EmoteType.GiantPowdermelon: return "Giant_Powdermelon.png";
+                case EmoteType.GiantPumpkin: return "Giant_Pumpkin.png";
+                case EmoteType.GiantQiFruit: return "Giant_Qi_Fruit.png";
+                default: return null;
+            }
+        }
+
+        public static bool IsFoodEmote(EmoteType emote)
+        {
+            return GetFoodAssetName(emote) != null;
+        }
+
+        private static Bitmap LoadFoodBitmap(EmoteType emote)
+        {
+            string name = GetFoodAssetName(emote);
+            if (name == null) return null;
+            Bitmap sheet = GetSheet(name);
+            if (sheet == null) return null;
+
+            // 缩放到统一的 32×32 显示尺寸，保持像素风格。
+            Bitmap bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                g.DrawImage(sheet, new Rectangle(0, 0, 32, 32),
+                    new Rectangle(0, 0, sheet.Width, sheet.Height), GraphicsUnit.Pixel);
+            }
             return bmp;
         }
 
@@ -213,6 +565,14 @@ namespace StardewDesktopPet
             if (Cache.TryGetValue(key, out bmp))
             {
                 return bmp;
+            }
+
+            // 用户提供的真实食物素材优先。
+            Bitmap food = LoadFoodBitmap(emote);
+            if (food != null)
+            {
+                Cache[key] = food;
+                return food;
             }
 
             string[] grid;

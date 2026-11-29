@@ -150,7 +150,7 @@ namespace StardewDesktopPet
                 {
                     _ashes.Add(new Ash
                     {
-                        X = 200 + _rng.Next(0, 90),
+                        X = 210 + _rng.Next(0, 46),
                         Y = 120 + _rng.Next(0, 40),
                         VX = (_rng.Next(-10, 11)) / 10f,
                         VY = -1.4f - (float)_rng.NextDouble(),
