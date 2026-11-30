@@ -55,7 +55,8 @@ namespace StardewDesktopPet
         public void BeginPlacement(EmoteType food, int petScale, Rectangle validCenterBounds)
         {
             _foodType = food;
-            _scale = Math.Max(2, petScale - 1);
+            // 预览用足够大的缩放，保证窗口有可点击面积；32×32 是素材规格，不是显示尺寸。
+            _scale = Math.Max(3, petScale - 1);
             _validCenterBounds = validCenterBounds;
             _following = true;
             IsPlaced = false;

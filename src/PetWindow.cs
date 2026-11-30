@@ -76,6 +76,10 @@ namespace StardewDesktopPet
         private float _fleeDirX = 1f;
         private float _fleeDirY;
 
+        // 右键菜单打开期间暂停“按键字符气泡”：气泡是 TopMost 窗口，菜单弹出瞬间
+        // Show 它会抢走菜单的鼠标捕获，导致菜单项第一次点击丢失、需要点两次。
+        private bool _menuOpen;
+
         private bool _isMouseDown;
         private bool _didDrag;
         private bool _holdTriggered;
@@ -157,6 +161,12 @@ namespace StardewDesktopPet
                 ContextMenuStrip = _menu
             };
             UpdateTrayIcon();
+            // Windows 托盘菜单弹出时若本进程不在前台，第一次点击只会激活菜单窗口，
+            // 需要点第二次才触发 Click。右键按下时先抢前台，保证首次点击就能命中。
+            _trayIcon.MouseDown += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Right) ForceForegroundWindow(Handle);
+            };
             _trayIcon.DoubleClick += (s, e) =>
             {
                 if (!Visible)
@@ -253,14 +263,43 @@ namespace StardewDesktopPet
         }
 
         // 0=下 1=右 2=上 3=左，供多方向精灵图选行。
+        // 纯函数：完全由当前实际移动向量决定朝向，不读取任何历史状态。
+        // 抽出来便于 --self-test 校验，避免追食物/逃跑时沿用上一次漫步的残留方向。
+        public static int ResolveFacingDirection(float dx, float dy, bool freeRoam, bool facingLeft)
+        {
+            if (freeRoam && Math.Abs(dy) > Math.Abs(dx))
+            {
+                return dy > 0 ? 0 : 2;
+            }
+            if (Math.Abs(dx) < 0.0001f) return facingLeft ? 3 : 1;
+            return dx < 0 ? 3 : 1;
+        }
+
         private int GetFacingDirection()
         {
-            if (Config.FreeRoam && (_state == AIState.Walk || _state == AIState.Flee || _state == AIState.FeedApproach)
-                && Math.Abs(_walkDirY) > Math.Abs(_walkDirX))
+            float dx;
+            float dy;
+            switch (_state)
             {
-                return _walkDirY > 0 ? 0 : 2;
+                case AIState.FeedApproach:
+                    // 追食物必须按“到食物的实际位移”选帧；_walkDirX/_walkDirY 是上一次
+                    // 自由漫步的残留值，FeedApproach 从不更新，沿用会导致倒着走。
+                    Point center = GetPetCenter();
+                    dx = _foodTargetCenter.X - center.X;
+                    dy = _foodTargetCenter.Y - center.Y;
+                    break;
+                case AIState.Flee:
+                    dx = _fleeDirX;
+                    dy = Config.FreeRoam ? _fleeDirY : 0f;
+                    break;
+                case AIState.Walk:
+                    dx = _walkDirX;
+                    dy = Config.FreeRoam ? _walkDirY : 0f;
+                    break;
+                default:
+                    return _facingLeft ? 3 : 1;
             }
-            return _facingLeft ? 3 : 1;
+            return ResolveFacingDirection(dx, dy, Config.FreeRoam, _facingLeft);
         }
 
         private void OnTick(object sender, EventArgs e)
@@ -366,6 +405,9 @@ namespace StardewDesktopPet
 
             Stats.RecordActivity(keys, lc, rc, mc);
 
+            // 菜单打开时不弹气泡：顶层气泡会打断菜单的鼠标捕获，造成首次点击失效。
+            if (_menuOpen) return;
+
             if (!Visible || !Config.KeyboardDanceEnabled) return;
             if (_state == AIState.Drag || _state == AIState.Fall || _state == AIState.Flee ||
                 _state == AIState.FeedApproach || _state == AIState.Eat || _state == AIState.Action)
@@ -424,7 +466,8 @@ namespace StardewDesktopPet
                 float vy = (dy / dist) * approachSpeed;
                 _posX = Clamp(_posX + vx, minX, maxX);
                 _posY = Clamp(_posY + vy, minY, maxY);
-                if (Math.Abs(vx) > 0.2f) _facingLeft = vx < 0;
+                // 直接按到食物的位移更新朝向，避免沿用上一次漫步的 _facingLeft。
+                if (Math.Abs(dx) > 0.0001f) _facingLeft = dx < 0;
                 return;
             }
 
@@ -808,11 +851,25 @@ namespace StardewDesktopPet
                 foreach (FloatingParticle p in _particles)
                 {
                     Bitmap emoteBmp = PixelSprites.GetEmote(p.Emote);
-                    int emoteScale = Math.Max(2, Config.Scale - 1);
+                    // 食物表情统一按 32×32 显示；其他表情保留原缩放。
+                    bool foodEmote = PixelSprites.IsFeedFood(p.Emote);
+                    int emoteScale = foodEmote ? 1 : Math.Max(2, Config.Scale - 1);
                     int ew = emoteBmp.Width * emoteScale;
                     int eh = emoteBmp.Height * emoteScale;
-                    float px = (w - ew) / 2f + p.OffsetX;
-                    float py = CanvasPadTop - eh / 2f + p.OffsetY;
+                    float px;
+                    float py;
+                    if (foodEmote)
+                    {
+                        // 食物放在宠物头部右侧：对白气泡是独立顶层窗口，会盖住正上方区域，
+                        // 放在侧面既能看见又不会挡住宠物本体。
+                        px = CanvasPadX + spriteW - 10;
+                        py = CanvasPadTop + 2 + p.OffsetY * 0.25f;
+                    }
+                    else
+                    {
+                        px = (w - ew) / 2f + p.OffsetX;
+                        py = CanvasPadTop - eh / 2f + p.OffsetY;
+                    }
                     g.DrawImage(emoteBmp, px, py, ew, eh);
                 }
 
@@ -1147,7 +1204,9 @@ namespace StardewDesktopPet
             }
             else if (e.Button == MouseButtons.Right)
             {
-                RefreshMenuChecks();
+                // 和托盘路径一样先抢前台，避免首次点击只激活窗口。
+                ForceForegroundWindow(Handle);
+                // 刷新统一交给 menu.Opening，避免同一菜单被刷新两次。
                 _menu.Show(Control.MousePosition);
             }
         }
@@ -1233,6 +1292,10 @@ namespace StardewDesktopPet
         private readonly Dictionary<PetType, ToolStripMenuItem> _petMenuItems = new Dictionary<PetType, ToolStripMenuItem>();
         private readonly Dictionary<int, ToolStripMenuItem> _scaleMenuItems = new Dictionary<int, ToolStripMenuItem>();
         private readonly Dictionary<int, ToolStripMenuItem> _breakMenuItems = new Dictionary<int, ToolStripMenuItem>();
+        // 动作子菜单固定创建一次，打开菜单时只改 Visible/Checked，避免 Clear+Add 导致首次点击丢失。
+        private readonly Dictionary<PetAction, ToolStripMenuItem> _actionMenuItems = new Dictionary<PetAction, ToolStripMenuItem>();
+        private ToolStripMenuItem _actionRandomItem;
+        private ToolStripSeparator _actionSeparator;
 
         private ContextMenuStrip BuildContextMenu()
         {
@@ -1281,6 +1344,19 @@ namespace StardewDesktopPet
             menu.Items.Add(switchMenu);
 
             _actionMenu = new ToolStripMenuItem("🎬 切换动作");
+            foreach (PetAction action in Enum.GetValues(typeof(PetAction)))
+            {
+                PetAction captured = action;
+                ToolStripMenuItem item = new ToolStripMenuItem(PetActions.GetLabel(action), null,
+                    (s, e) => TriggerAction(captured));
+                _actionMenuItems[action] = item;
+                _actionMenu.DropDownItems.Add(item);
+            }
+            _actionSeparator = new ToolStripSeparator();
+            _actionMenu.DropDownItems.Add(_actionSeparator);
+            _actionRandomItem = new ToolStripMenuItem("🎲 随机来一个动作", null,
+                (s, e) => TriggerAction(PetActions.PickDoubleClickAction(Config.Pet, _rng)));
+            _actionMenu.DropDownItems.Add(_actionRandomItem);
             menu.Items.Add(_actionMenu);
 
             ToolStripMenuItem scaleMenu = new ToolStripMenuItem("📏 宠物大小");
@@ -1348,7 +1424,12 @@ namespace StardewDesktopPet
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("❌ 退出宠物", null, (s, e) => ExitApp());
 
-            menu.Opening += (s, e) => RefreshMenuChecks();
+            menu.Opening += (s, e) =>
+            {
+                _menuOpen = true;
+                RefreshMenuChecks();
+            };
+            menu.Closed += (s, e) => { _menuOpen = false; };
             return menu;
         }
 
@@ -1368,22 +1449,16 @@ namespace StardewDesktopPet
 
             if (_actionMenu != null)
             {
-                _actionMenu.DropDownItems.Clear();
+                // 只切换显隐与勾选，不再销毁/重建子项，保证菜单句柄稳定、首次点击即可命中。
                 PetAction current = StateToAction();
-                foreach (PetAction action in PetActions.GetAvailable(Config.Pet))
+                bool randomVisible = Config.Pet != PetType.Furnace;
+                foreach (KeyValuePair<PetAction, ToolStripMenuItem> kv in _actionMenuItems)
                 {
-                    PetAction captured = action;
-                    ToolStripMenuItem item = new ToolStripMenuItem(PetActions.GetLabel(action), null,
-                        (s, e) => TriggerAction(captured));
-                    item.Checked = action == current;
-                    _actionMenu.DropDownItems.Add(item);
+                    kv.Value.Visible = PetActions.Supports(Config.Pet, kv.Key);
+                    kv.Value.Checked = kv.Key == current;
                 }
-                if (Config.Pet != PetType.Furnace)
-                {
-                    _actionMenu.DropDownItems.Add(new ToolStripSeparator());
-                    _actionMenu.DropDownItems.Add("🎲 随机来一个动作", null,
-                        (s, e) => TriggerAction(PetActions.PickDoubleClickAction(Config.Pet, _rng)));
-                }
+                if (_actionSeparator != null) _actionSeparator.Visible = randomVisible;
+                if (_actionRandomItem != null) _actionRandomItem.Visible = randomVisible;
             }
         }
 
@@ -1398,6 +1473,27 @@ namespace StardewDesktopPet
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        private const byte VK_MENU = 0x12;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+
+        // 托盘/工具窗口弹出菜单时本进程常常不在前台，Windows 会把第一次点击
+        // 当作"激活窗口"消耗掉，导致菜单项要点两次。这里强制把本窗口带到前台，
+        // 必要时用一次 ALT 抬键绕过 Windows 的前台锁定限制。
+        private static void ForceForegroundWindow(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero) return;
+            if (SetForegroundWindow(hWnd)) return;
+            keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
+            keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            SetForegroundWindow(hWnd);
+        }
 
         private void UpdateTrayIcon()
         {

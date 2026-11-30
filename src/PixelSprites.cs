@@ -539,6 +539,13 @@ namespace StardewDesktopPet
             return GetFoodAssetName(emote) != null;
         }
 
+        // 托盘里所有可投喂的食物（含程序绘制的干草 / 虚空蛋黄酱 / 星之果实）。
+        public static bool IsFeedFood(EmoteType emote)
+        {
+            return IsFoodEmote(emote) || emote == EmoteType.Hay ||
+                   emote == EmoteType.VoidMayo || emote == EmoteType.Stardrop;
+        }
+
         private static Bitmap LoadFoodBitmap(EmoteType emote)
         {
             string name = GetFoodAssetName(emote);
@@ -546,13 +553,23 @@ namespace StardewDesktopPet
             Bitmap sheet = GetSheet(name);
             if (sheet == null) return null;
 
-            // 缩放到统一的 32×32 显示尺寸，保持像素风格。
+            // 统一输出 32×32 画布，方便桌面预览与头顶表情共用同一套尺寸。
+            // 画布内仍区分大小：巨型作物撑满 32px，普通作物只占 16px 居中。
+            // 原始素材：普通 48×48，巨型 96×116~122；等比缩放保持像素清晰。
+            bool giant = name.StartsWith("Giant_", StringComparison.Ordinal);
+            int contentW = giant ? 32 : 16;
+            int contentH = Math.Max(1, (int)Math.Round(sheet.Height * (double)contentW / sheet.Width));
+            if (contentH > 32)
+            {
+                contentH = 32;
+                contentW = Math.Max(1, (int)Math.Round(sheet.Width * 32.0 / sheet.Height));
+            }
             Bitmap bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
                 g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
-                g.DrawImage(sheet, new Rectangle(0, 0, 32, 32),
+                g.DrawImage(sheet, new Rectangle((32 - contentW) / 2, (32 - contentH) / 2, contentW, contentH),
                     new Rectangle(0, 0, sheet.Width, sheet.Height), GraphicsUnit.Pixel);
             }
             return bmp;
@@ -763,6 +780,21 @@ namespace StardewDesktopPet
             }
 
             bmp = RenderGrid(grid, palette);
+            // 程序绘制的食物也统一到 32×32 画布，与其他食物保持一致的可点击尺寸。
+            if (IsFeedFood(emote) && (bmp.Width != 32 || bmp.Height != 32))
+            {
+                Bitmap padded = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+                using (Graphics g = Graphics.FromImage(padded))
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                    int drawW = Math.Min(32, bmp.Width);
+                    int drawH = Math.Min(32, bmp.Height);
+                    g.DrawImage(bmp, (32 - drawW) / 2, (32 - drawH) / 2, drawW, drawH);
+                }
+                bmp.Dispose();
+                bmp = padded;
+            }
             Cache[key] = bmp;
             return bmp;
         }

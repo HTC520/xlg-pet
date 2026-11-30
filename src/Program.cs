@@ -140,6 +140,30 @@ namespace StardewDesktopPet
                 return 5;
             }
 
+            // 朝向必须由当前移动向量决定：食物在右侧时无论上一次漫步方向如何，都应朝右(1)。
+            // 这条校验专门防止追食物时沿用 _walkDirX/_walkDirY 残留值导致“倒着走”。
+            int[,] facingCases = new int[,]
+            {
+                // dx, dy, freeRoam, 期望方向
+                { 100, 0, 1, 1 },      // 食物在右 → 右
+                { -100, 0, 1, 3 },     // 食物在左 → 左
+                { 100, -80, 1, 1 },    // 右上但水平为主 → 仍朝右
+                { 0, -100, 1, 2 },     // 正上 → 上
+                { 0, 100, 1, 0 },      // 正下 → 下
+                { 100, -80, 0, 1 }     // 非自由漫步忽略垂直分量 → 右
+            };
+            for (int i = 0; i < facingCases.GetLength(0); i++)
+            {
+                int actual = PetWindow.ResolveFacingDirection(
+                    facingCases[i, 0], facingCases[i, 1], facingCases[i, 2] != 0, false);
+                if (actual != facingCases[i, 3])
+                {
+                    Console.Error.WriteLine("Facing direction validation failed at case " + i +
+                        ": expected " + facingCases[i, 3] + ", got " + actual);
+                    return 10;
+                }
+            }
+
             int petCount = Enum.GetValues(typeof(PetType)).Length;
             int animCount = Enum.GetValues(typeof(PetAnim)).Length;
             int emoteCount = Enum.GetValues(typeof(EmoteType)).Length;
