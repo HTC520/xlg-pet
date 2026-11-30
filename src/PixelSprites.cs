@@ -99,7 +99,7 @@ namespace StardewDesktopPet
                 case PetType.Emily: return "艾米丽";
                 case PetType.Abigail: return "阿比盖尔";
                 case PetType.Haley: return "海莉";
-                case PetType.Penny: return "佩妮";
+                case PetType.Penny: return "潘妮";
                 case PetType.Furnace: return "熔炉 · 烧掉烦恼";
                 default: return "农场白鸡";
             }
@@ -354,6 +354,9 @@ namespace StardewDesktopPet
             else if (IsHuman(pet))
             {
                 // 人物 16×32 4列×N行：行0-3 走路(下/左/右/上)，行4+ 丰富动作。
+                // 海莉表 R8-C3 是空白帧，原先跳舞取 R8-C2/C3 会一帧有画面一帧空白 → 闪烁。
+                // 她真正的左右摇摆跳舞帧在 R7-C0/C1（过去被当成"坐下"），坐下改用 R9 白裙两帧。
+                bool haley = pet == PetType.Haley;
                 if (anim == PetAnim.Walk)
                 {
                     row = DirectionRow(direction);
@@ -361,8 +364,8 @@ namespace StardewDesktopPet
                 }
                 else if (anim == PetAnim.Dance)
                 {
-                    row = 8;
-                    col = 2 + (frame & 1);
+                    row = haley ? 7 : 8;
+                    col = haley ? (frame & 1) : 2 + (frame & 1);
                 }
                 else if (anim == PetAnim.Happy)
                 {
@@ -386,7 +389,7 @@ namespace StardewDesktopPet
                 }
                 else if (anim == PetAnim.Sit)
                 {
-                    row = 7;
+                    row = haley ? 9 : 7;
                     col = frame & 1;
                 }
                 else

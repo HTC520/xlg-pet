@@ -246,7 +246,7 @@ namespace StardewDesktopPet
                 case AIState.KeyboardDance: return "跟着按键冒出字符气泡！";
                 case AIState.Flee: return "受惊逃跑中 🏃";
                 case AIState.FeedApproach: return "冲向美味食物中！";
-                case AIState.Action: return PetActions.GetLabel(_forcedAction) + "中~";
+                case AIState.Action: return PetActions.GetLabel(Config.Pet, _forcedAction) + "中~";
                 default: return "乖巧陪伴中";
             }
         }
@@ -1347,7 +1347,7 @@ namespace StardewDesktopPet
             foreach (PetAction action in Enum.GetValues(typeof(PetAction)))
             {
                 PetAction captured = action;
-                ToolStripMenuItem item = new ToolStripMenuItem(PetActions.GetLabel(action), null,
+                ToolStripMenuItem item = new ToolStripMenuItem(PetActions.GetLabel(Config.Pet, action), null,
                     (s, e) => TriggerAction(captured));
                 _actionMenuItems[action] = item;
                 _actionMenu.DropDownItems.Add(item);
@@ -1456,6 +1456,8 @@ namespace StardewDesktopPet
                 {
                     kv.Value.Visible = PetActions.Supports(Config.Pet, kv.Key);
                     kv.Value.Checked = kv.Key == current;
+                    // 菜单项是静态的，切换伙伴后在这里更新角色专属动作名（如海莉的"拍照"）。
+                    kv.Value.Text = PetActions.GetLabel(Config.Pet, kv.Key);
                 }
                 if (_actionSeparator != null) _actionSeparator.Visible = randomVisible;
                 if (_actionRandomItem != null) _actionRandomItem.Visible = randomVisible;

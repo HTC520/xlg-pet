@@ -76,6 +76,13 @@ namespace StardewDesktopPet
             }
         }
 
+        // 同一个动作在不同角色素材里语义不同：海莉举的是相机，不是咖啡杯。
+        public static string GetLabel(PetType pet, PetAction action)
+        {
+            if (pet == PetType.Haley && action == PetAction.Coffee) return "拍照";
+            return GetLabel(action);
+        }
+
         public static PetAnim GetAnim(PetAction action)
         {
             switch (action)
@@ -116,6 +123,10 @@ namespace StardewDesktopPet
         public static string GetSpeech(PetType pet, PetAction action)
         {
             string name = PixelSprites.GetPetDisplayName(pet);
+            if (pet == PetType.Haley && action == PetAction.Coffee)
+                return "别动，笑一个~这张我要洗出来贴在房间里！";
+            if (pet == PetType.Haley && action == PetAction.Dance)
+                return "♪ 新裙子和这个节拍最搭了~";
             if (pet == PetType.Penny && action == PetAction.Coffee)
                 return "喝口茶歇一会儿，待会儿还要备课呢~";
             if (pet == PetType.Penny && action == PetAction.Sit)

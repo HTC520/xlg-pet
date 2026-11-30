@@ -55,6 +55,19 @@ namespace StardewDesktopPet
             return false;
         }
 
+        private static bool HasVisiblePixels(Bitmap bmp)
+        {
+            if (bmp == null) return false;
+            for (int y = 0; y < bmp.Height; y++)
+            {
+                for (int x = 0; x < bmp.Width; x++)
+                {
+                    if (bmp.GetPixel(x, y).A != 0) return true;
+                }
+            }
+            return false;
+        }
+
         private static int RunSelfTest()
         {
             foreach (PetType pt in Enum.GetValues(typeof(PetType)))
@@ -162,6 +175,27 @@ namespace StardewDesktopPet
                         ": expected " + facingCases[i, 3] + ", got " + actual);
                     return 10;
                 }
+            }
+
+            // 海莉跳舞/坐下的两帧都必须有画面：她表里 R8-C3 是空白帧，
+            // 误用会出现"一帧有、一帧空"的闪烁。
+            foreach (PetAnim anim in new[] { PetAnim.Dance, PetAnim.Sit })
+            {
+                for (int f = 0; f < 2; f++)
+                {
+                    if (!HasVisiblePixels(PixelSprites.GetPetFrame(PetType.Haley, anim, f)))
+                    {
+                        Console.Error.WriteLine("Haley animation frame validation failed: " + anim + " / " + f);
+                        return 11;
+                    }
+                }
+            }
+
+            if (PixelSprites.GetPetDisplayName(PetType.Penny) != "潘妮" ||
+                PetActions.GetLabel(PetType.Haley, PetAction.Coffee) != "拍照")
+            {
+                Console.Error.WriteLine("Character label validation failed.");
+                return 12;
             }
 
             int petCount = Enum.GetValues(typeof(PetType)).Length;
