@@ -21,7 +21,9 @@ namespace StardewDesktopPet
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            TopMost = true;
+            // 不再硬编码 TopMost：气泡必须跟随「窗口置顶」/「全屏游戏让位」的统一层级，
+            // 否则关掉置顶后气泡仍会浮在全屏游戏上方。
+            TopMost = false;
 
             _fadeTimer = new Timer();
             _fadeTimer.Interval = 50;
@@ -35,7 +37,6 @@ namespace StardewDesktopPet
                 CreateParams cp = base.CreateParams;
                 cp.ExStyle |= LayeredWindowHelper.WS_EX_LAYERED
                             | LayeredWindowHelper.WS_EX_TOOLWINDOW
-                            | LayeredWindowHelper.WS_EX_TOPMOST
                             | LayeredWindowHelper.WS_EX_NOACTIVATE
                             | LayeredWindowHelper.WS_EX_TRANSPARENT;
                 return cp;
@@ -52,6 +53,9 @@ namespace StardewDesktopPet
 
         // 按键气泡沿用对白木框样式，只切换为更紧凑的尺寸。
         public bool Compact { get; set; }
+
+        // 气泡窗口刚显示时，请 PetWindow 重新套用统一 Z 序（WinForms Show 会重置层级）。
+        public Action ZOrderRefresh { get; set; }
 
         // 当前气泡像素高度（未渲染时为 0），供上层气泡计算堆叠位置。
         public int BubbleHeight
@@ -73,6 +77,7 @@ namespace StardewDesktopPet
             {
                 Show();
             }
+            if (ZOrderRefresh != null) ZOrderRefresh();
             RenderAtAnchor();
             _fadeTimer.Start();
         }

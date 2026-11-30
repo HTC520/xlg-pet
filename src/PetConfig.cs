@@ -9,6 +9,8 @@ namespace StardewDesktopPet
         public PetType Pet { get; set; }
         public int Scale { get; set; }
         public bool TopMost { get; set; }
+        // 检测到前台全屏窗口（如 LOL 无边框模式）时，临时取消置顶并让位，避免遮挡游戏。
+        public bool AvoidFullscreen { get; set; }
         public bool AutoWalk { get; set; }
         public bool FreeRoam { get; set; }
         public bool ClickThrough { get; set; }
@@ -26,6 +28,7 @@ namespace StardewDesktopPet
             Pet = PetType.WhiteChicken;
             Scale = 4; // 16x16 * 4 = 64x64 px crisp pixel art
             TopMost = true;
+            AvoidFullscreen = true;
             AutoWalk = true;
             FreeRoam = true;
             ClickThrough = false;
@@ -81,6 +84,10 @@ namespace StardewDesktopPet
                         case "TopMost":
                             bool tm;
                             if (bool.TryParse(val, out tm)) cfg.TopMost = tm;
+                            break;
+                        case "AvoidFullscreen":
+                            bool af;
+                            if (bool.TryParse(val, out af)) cfg.AvoidFullscreen = af;
                             break;
                         case "AutoWalk":
                             bool aw;
@@ -144,6 +151,7 @@ namespace StardewDesktopPet
                 sb.AppendLine("Pet=" + Pet);
                 sb.AppendLine("Scale=" + Scale);
                 sb.AppendLine("TopMost=" + TopMost);
+                sb.AppendLine("AvoidFullscreen=" + AvoidFullscreen);
                 sb.AppendLine("AutoWalk=" + AutoWalk);
                 sb.AppendLine("FreeRoam=" + FreeRoam);
                 sb.AppendLine("ClickThrough=" + ClickThrough);

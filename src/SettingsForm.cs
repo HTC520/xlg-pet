@@ -16,8 +16,9 @@ namespace StardewDesktopPet
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             ShowInTaskbar = false;
-            TopMost = true;
-            Size = new Size(380, 420);
+            // 层级由 PetWindow 统一管理（跟随置顶设置 / 全屏游戏让位）。
+            TopMost = false;
+            Size = new Size(380, 452);
             BackColor = ColorTranslator.FromHtml("#FCD89D");
             DoubleBuffered = true;
 
@@ -104,8 +105,12 @@ namespace StardewDesktopPet
             };
             y += 30;
 
-            CheckBox cbTopMost = AddCheck("始终置顶显示", cfg.TopMost, 22, y);
+            CheckBox cbTopMost = AddCheck("始终置顶显示（气泡、食物一起跟随）", cfg.TopMost, 22, y);
             cbTopMost.CheckedChanged += (s, e) => _ownerPet.SetTopMostEnabled(cbTopMost.Checked);
+            y += 30;
+
+            CheckBox cbAvoidFullscreen = AddCheck("全屏游戏时自动让位（不遮挡无边框全屏）", cfg.AvoidFullscreen, 22, y);
+            cbAvoidFullscreen.CheckedChanged += (s, e) => _ownerPet.SetAvoidFullscreenEnabled(cbAvoidFullscreen.Checked);
             y += 30;
 
             CheckBox cbClickThrough = AddCheck("鼠标穿透（开启后请用托盘图标操作）", cfg.ClickThrough, 22, y);

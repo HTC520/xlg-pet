@@ -37,7 +37,7 @@ namespace StardewDesktopPet
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             ShowInTaskbar = false;
-            TopMost = true;
+            TopMost = false; // 层级由 PetWindow 统一管理
             Size = new Size(460, 430);
             BackColor = ColorTranslator.FromHtml("#F3D6A0");
             DoubleBuffered = true;

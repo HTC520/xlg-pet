@@ -44,6 +44,7 @@ namespace StardewDesktopPet
 
         private readonly Timer _tickTimer;
         private readonly Timer _breakTimer;
+        private readonly Timer _zOrderTimer;
         private readonly SpeechBubbleForm _bubble;
         private readonly SpeechBubbleForm _keyBubble; // 按键气泡：与对白共用同一套木框样式
         private readonly FoodOverlayForm _foodOverlay;
@@ -76,9 +77,14 @@ namespace StardewDesktopPet
         private float _fleeDirX = 1f;
         private float _fleeDirY;
 
-        // 右键菜单打开期间暂停“按键字符气泡”：气泡是 TopMost 窗口，菜单弹出瞬间
-        // Show 它会抢走菜单的鼠标捕获，导致菜单项第一次点击丢失、需要点两次。
+        // 右键菜单打开期间暂停“按键字符气泡”：气泡 Show 的瞬间会抢走菜单的鼠标捕获，
+        // 导致菜单项第一次点击丢失、需要点两次。
         private bool _menuOpen;
+
+        // 全屏游戏让位状态：检测到前台无边框全屏窗口时，把本进程所有窗口排到它后面。
+        private bool _fullscreenYield;
+        private IntPtr _fullscreenHwnd;
+        private int _zOrderHeartbeat;
 
         private bool _isMouseDown;
         private bool _didDrag;
@@ -153,6 +159,11 @@ namespace StardewDesktopPet
                 ShowSpeech("取消放置食物啦~", 1800);
             };
 
+            // 辅助窗口显示/放置结束时，重新套用统一 Z 序（WinForms Show 会重置层级）。
+            _bubble.ZOrderRefresh = ApplyZOrderToAll;
+            _keyBubble.ZOrderRefresh = ApplyZOrderToAll;
+            _foodOverlay.ZOrderRefresh = ApplyZOrderToAll;
+
             _menu = BuildContextMenu();
             _trayIcon = new NotifyIcon
             {
@@ -204,6 +215,12 @@ namespace StardewDesktopPet
             _breakTimer = new Timer();
             _breakTimer.Tick += OnBreakReminder;
             ConfigureBreakTimer();
+
+            // 每 0.5 秒检查一次前台窗口是否是无边框全屏（例如 LOL 无边框模式）。
+            _zOrderTimer = new Timer();
+            _zOrderTimer.Interval = 500;
+            _zOrderTimer.Tick += OnZOrderTick;
+            _zOrderTimer.Start();
         }
 
         protected override CreateParams CreateParams
@@ -212,10 +229,8 @@ namespace StardewDesktopPet
             {
                 CreateParams cp = base.CreateParams;
                 cp.ExStyle |= LayeredWindowHelper.WS_EX_LAYERED | LayeredWindowHelper.WS_EX_TOOLWINDOW;
-                if (Config != null && Config.TopMost)
-                {
-                    cp.ExStyle |= LayeredWindowHelper.WS_EX_TOPMOST;
-                }
+                // 不再在创建时写死 WS_EX_TOPMOST：句柄重建会把「不置顶/全屏让位」又变回置顶。
+                // 所有窗口的层级统一由 ApplyZOrderToAll() 通过 SetWindowPos 设置。
                 if (Config != null && Config.ClickThrough)
                 {
                     cp.ExStyle |= LayeredWindowHelper.WS_EX_TRANSPARENT;
@@ -227,14 +242,83 @@ namespace StardewDesktopPet
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            LayeredWindowHelper.SetTopMost(Handle, Config.TopMost);
+            ApplyZOrderToAll();
             LayeredWindowHelper.SetClickThrough(Handle, Config.ClickThrough);
             RenderFrame();
             ShowSpeech("你好呀！在星露谷的微风里一起工作吧~ ♪", 4000);
         }
 
+        // 当前是否应当置顶：配置开启置顶 且 没有正在为全屏游戏让位。
+        private bool EffectiveTopMost
+        {
+            get { return WindowZOrder.ShouldBeTopMost(Config.TopMost, _fullscreenYield); }
+        }
+
+        public bool IsYieldingToFullscreen { get { return _fullscreenYield; } }
+
+        /// <summary>
+        /// 把主窗口和所有辅助窗口（对白气泡、按键气泡、食物、日记/统计/设置/熔炉）
+        /// 统一套用同一个层级。这是「窗口置顶」开关真正作用于全部窗口的唯一入口。
+        /// </summary>
+        public void ApplyZOrderToAll()
+        {
+            bool topMost = EffectiveTopMost;
+            IntPtr behind = _fullscreenYield ? _fullscreenHwnd : IntPtr.Zero;
+
+            if (IsHandleCreated) WindowZOrder.Apply(Handle, topMost, behind);
+            ApplyZOrderTo(_bubble, topMost, behind);
+            ApplyZOrderTo(_keyBubble, topMost, behind);
+
+            // 跟随鼠标的放置预览属于用户主动交互，临时置顶保证能点到；
+            // 一旦放下或取消（IsPlacing=false）立刻回到统一层级。
+            if (_foodOverlay != null && !_foodOverlay.IsDisposed && _foodOverlay.IsHandleCreated)
+            {
+                bool placing = _foodOverlay.IsPlacing;
+                WindowZOrder.Apply(_foodOverlay.Handle, placing || topMost,
+                    placing ? IntPtr.Zero : behind);
+            }
+
+            ApplyZOrderTo(_statusCard, topMost, behind);
+            ApplyZOrderTo(_statsForm, topMost, behind);
+            ApplyZOrderTo(_settingsForm, topMost, behind);
+            ApplyZOrderTo(_furnaceForm, topMost, behind);
+        }
+
+        private static void ApplyZOrderTo(Form form, bool topMost, IntPtr behind)
+        {
+            if (form == null || form.IsDisposed || !form.IsHandleCreated) return;
+            WindowZOrder.Apply(form.Handle, topMost, behind);
+        }
+
+        // 前台出现盖满整块屏幕的窗口（无边框全屏游戏、全屏播放器等）时自动让位。
+        private void OnZOrderTick(object sender, EventArgs e)
+        {
+            if (_menuOpen) return; // 菜单弹出期间保持当前层级，避免菜单层级抖动
+
+            IntPtr fs = Config.AvoidFullscreen
+                ? WindowZOrder.FindForegroundFullscreenWindow()
+                : IntPtr.Zero;
+            bool yield = WindowZOrder.ShouldYieldToFullscreen(
+                Config.AvoidFullscreen, _menuOpen, fs != IntPtr.Zero);
+
+            bool changed = (yield != _fullscreenYield) || (yield && fs != _fullscreenHwnd);
+            _fullscreenYield = yield;
+            _fullscreenHwnd = yield ? fs : IntPtr.Zero;
+            if (!changed) return;
+
+            if (yield)
+            {
+                // 打游戏时暂停按键字符气泡，避免任何视觉/输入干扰。
+                _keyBubble.Hide();
+                _keyTextDirty = false;
+                _pendingKeyText = null;
+            }
+            ApplyZOrderToAll();
+        }
+
         public string GetStateLabel()
         {
+            if (_fullscreenYield) return "全屏游戏让位中（不打扰）";
             switch (_state)
             {
                 case AIState.Walk: return Config.FreeRoam ? "在桌面自由漫步中" : "正在任务栏散步";
@@ -337,11 +421,18 @@ namespace StardewDesktopPet
                 Stats.Save();
             }
 
+            // 每 1 秒兜底重排一次层级，覆盖 WinForms 自行调整窗口顺序的情况。
+            if (++_zOrderHeartbeat >= 20)
+            {
+                _zOrderHeartbeat = 0;
+                ApplyZOrderToAll();
+            }
+
             // 同一 tick 内的多次按键合并为一个气泡，不重复弹出。
             if (_keyTextDirty)
             {
                 _keyTextDirty = false;
-                if (Config.KeyboardDanceEnabled)
+                if (Config.KeyboardDanceEnabled && !_fullscreenYield)
                 {
                     _keyBubble.ShowMessage(_pendingKeyText, GetKeyBubbleAnchor(), 1900);
                 }
@@ -407,6 +498,8 @@ namespace StardewDesktopPet
 
             // 菜单打开时不弹气泡：顶层气泡会打断菜单的鼠标捕获，造成首次点击失效。
             if (_menuOpen) return;
+            // 全屏游戏让位时不冒按键气泡，键鼠活动仍照常计入统计。
+            if (_fullscreenYield) return;
 
             if (!Visible || !Config.KeyboardDanceEnabled) return;
             if (_state == AIState.Drag || _state == AIState.Fall || _state == AIState.Flee ||
@@ -1078,9 +1171,22 @@ namespace StardewDesktopPet
         {
             Config.TopMost = topMost;
             Config.Save();
-            LayeredWindowHelper.SetTopMost(Handle, Config.TopMost);
+            // 主窗口 + 全部气泡/食物/面板一起切换，不能只改主窗口。
+            ApplyZOrderToAll();
             // Re-apply click-through to guarantee Z-order changes never drop WS_EX_TRANSPARENT
             LayeredWindowHelper.SetClickThrough(Handle, Config.ClickThrough);
+        }
+
+        public void SetAvoidFullscreenEnabled(bool avoid)
+        {
+            Config.AvoidFullscreen = avoid;
+            Config.Save();
+            if (!avoid)
+            {
+                _fullscreenYield = false;
+                _fullscreenHwnd = IntPtr.Zero;
+            }
+            ApplyZOrderToAll();
         }
 
         public void SetClickThroughEnabled(bool clickThrough)
@@ -1110,7 +1216,7 @@ namespace StardewDesktopPet
             else
             {
                 Show();
-                LayeredWindowHelper.SetTopMost(Handle, Config.TopMost);
+                ApplyZOrderToAll();
                 LayeredWindowHelper.SetClickThrough(Handle, Config.ClickThrough);
                 RenderFrame();
             }
@@ -1128,6 +1234,7 @@ namespace StardewDesktopPet
             }
             _statusCard.Show();
             _statusCard.Activate();
+            ApplyZOrderToAll();
         }
 
         public void OpenFurnaceForm()
@@ -1138,6 +1245,7 @@ namespace StardewDesktopPet
             }
             _furnaceForm.Show();
             _furnaceForm.Activate();
+            ApplyZOrderToAll();
         }
 
         public void OpenStatsForm()
@@ -1152,6 +1260,7 @@ namespace StardewDesktopPet
             }
             _statsForm.Show();
             _statsForm.Activate();
+            ApplyZOrderToAll();
         }
 
         public void OpenSettingsForm()
@@ -1166,6 +1275,7 @@ namespace StardewDesktopPet
             }
             _settingsForm.Show();
             _settingsForm.Activate();
+            ApplyZOrderToAll();
         }
 
         private void ConfigureBreakTimer()
@@ -1282,6 +1392,7 @@ namespace StardewDesktopPet
         }
 
         private ToolStripMenuItem _miTopMost;
+        private ToolStripMenuItem _miAvoidFullscreen;
         private ToolStripMenuItem _miClickThrough;
         private ToolStripMenuItem _miAutoWalk;
         private ToolStripMenuItem _miFreeRoam;
@@ -1383,6 +1494,10 @@ namespace StardewDesktopPet
             _miTopMost = new ToolStripMenuItem("📌 窗口置顶", null, (s, e) => SetTopMostEnabled(!Config.TopMost));
             menu.Items.Add(_miTopMost);
 
+            _miAvoidFullscreen = new ToolStripMenuItem("🎮 全屏游戏时自动让位", null,
+                (s, e) => SetAvoidFullscreenEnabled(!Config.AvoidFullscreen));
+            menu.Items.Add(_miAvoidFullscreen);
+
             _miClickThrough = new ToolStripMenuItem("👻 鼠标穿透", null, (s, e) => SetClickThroughEnabled(!Config.ClickThrough));
             menu.Items.Add(_miClickThrough);
 
@@ -1437,6 +1552,7 @@ namespace StardewDesktopPet
         {
             _miToggleVisible.Text = Visible ? "👁️ 隐藏宠物" : "👁️ 显示宠物";
             _miTopMost.Checked = Config.TopMost;
+            _miAvoidFullscreen.Checked = Config.AvoidFullscreen;
             _miClickThrough.Checked = Config.ClickThrough;
             _miFreeRoam.Checked = Config.FreeRoam;
             _miAutoWalk.Checked = Config.AutoWalk;
@@ -1543,6 +1659,8 @@ namespace StardewDesktopPet
                 _tickTimer.Dispose();
                 _breakTimer.Stop();
                 _breakTimer.Dispose();
+                _zOrderTimer.Stop();
+                _zOrderTimer.Dispose();
                 _inputMonitor.Dispose();
                 _bubble.Dispose();
                 _keyBubble.Dispose();

@@ -198,6 +198,30 @@ namespace StardewDesktopPet
                 return 12;
             }
 
+            // 窗口层级规则：关掉置顶 / 正在为全屏游戏让位时，气泡等所有窗口都不能置顶。
+            // 全屏判定必须只认「盖满整块屏幕」的窗口，普通最大化窗口（工作区）不算。
+            Rectangle screenBounds = new Rectangle(0, 0, 1920, 1080);
+            bool fullscreenRulesOk =
+                WindowZOrder.CoversFullScreen(new Rectangle(0, 0, 1920, 1080), screenBounds) &&
+                !WindowZOrder.CoversFullScreen(new Rectangle(0, 0, 1920, 1040), screenBounds) &&
+                WindowZOrder.CoversFullScreen(new Rectangle(-2, -1, 1921, 1080), screenBounds) &&
+                WindowZOrder.IsDesktopClassName("Progman") &&
+                WindowZOrder.IsDesktopClassName("Shell_TrayWnd") &&
+                !WindowZOrder.IsDesktopClassName("RiotWindowClass") &&
+                WindowZOrder.ShouldYieldToFullscreen(true, false, true) &&
+                !WindowZOrder.ShouldYieldToFullscreen(true, true, true) &&
+                !WindowZOrder.ShouldYieldToFullscreen(false, false, true) &&
+                !WindowZOrder.ShouldYieldToFullscreen(true, false, false) &&
+                WindowZOrder.ShouldBeTopMost(true, false) &&
+                !WindowZOrder.ShouldBeTopMost(true, true) &&
+                !WindowZOrder.ShouldBeTopMost(false, false) &&
+                new PetConfig().AvoidFullscreen;
+            if (!fullscreenRulesOk)
+            {
+                Console.Error.WriteLine("Window Z-order validation failed.");
+                return 13;
+            }
+
             int petCount = Enum.GetValues(typeof(PetType)).Length;
             int animCount = Enum.GetValues(typeof(PetAnim)).Length;
             int emoteCount = Enum.GetValues(typeof(EmoteType)).Length;
@@ -207,7 +231,7 @@ namespace StardewDesktopPet
                 if (PixelSprites.IsFoodEmote(em)) foodCount++;
             }
             Console.WriteLine(string.Format(
-                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog verified.",
+                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order verified.",
                 petCount, animCount, emoteCount, foodCount));
             return 0;
         }

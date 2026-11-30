@@ -19,15 +19,21 @@ namespace StardewDesktopPet
         public event Action PlacementCancelled;
 
         public bool IsPlaced { get; private set; }
+        // 跟随鼠标的放置阶段：这是用户主动交互，必须能点，允许临时置顶。
+        public bool IsPlacing { get { return _following; } }
         public EmoteType FoodType { get { return _foodType; } }
         public Point PlacedCenter { get { return _currentCenter; } }
+
+        // 显示 / 放置结束后通知 PetWindow 重新套用统一 Z 序。
+        public Action ZOrderRefresh { get; set; }
 
         public FoodOverlayForm()
         {
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            TopMost = true;
+            // 层级由 PetWindow 统一决定；放置预览期间会临时置顶以保证可点击。
+            TopMost = false;
 
             _followTimer = new Timer();
             _followTimer.Interval = 25;
@@ -41,7 +47,6 @@ namespace StardewDesktopPet
                 CreateParams cp = base.CreateParams;
                 cp.ExStyle |= LayeredWindowHelper.WS_EX_LAYERED
                             | LayeredWindowHelper.WS_EX_TOOLWINDOW
-                            | LayeredWindowHelper.WS_EX_TOPMOST
                             | LayeredWindowHelper.WS_EX_NOACTIVATE;
                 return cp;
             }
@@ -63,7 +68,7 @@ namespace StardewDesktopPet
 
             if (!Visible) Show();
             LayeredWindowHelper.SetClickThrough(Handle, false);
-            LayeredWindowHelper.SetTopMost(Handle, true);
+            if (ZOrderRefresh != null) ZOrderRefresh();
 
             UpdateToCursor();
             _followTimer.Start();
@@ -75,6 +80,7 @@ namespace StardewDesktopPet
             IsPlaced = false;
             _followTimer.Stop();
             if (Visible) Hide();
+            if (ZOrderRefresh != null) ZOrderRefresh();
         }
 
         private void OnFollowTick(object sender, EventArgs e)
@@ -132,6 +138,7 @@ namespace StardewDesktopPet
                 LayeredWindowHelper.SetClickThrough(Handle, true);
                 RenderFood();
                 if (FoodPlaced != null) FoodPlaced(_currentCenter, _foodType);
+                if (ZOrderRefresh != null) ZOrderRefresh();
             }
             else if (e.Button == MouseButtons.Right)
             {
