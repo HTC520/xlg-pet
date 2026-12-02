@@ -1,0 +1,23 @@
+# 编译产物：exe 不再提交进源码仓库，发布版统一从 GitHub Releases 下载。
+# 丢弃后可用 build.bat 随时重新生成。
+*.exe
+*.pdb
+
+# 开发工具的临时输出（帧对照图等）
+Temp/
+temp/
+
+# Python 缓存与解码中间文件
+__pycache__/
+*.pyc
+
+# 编辑器 / 系统
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.swp
+
+# 本地会话与记忆数据
+.workbuddy/

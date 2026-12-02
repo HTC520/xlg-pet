@@ -19,6 +19,8 @@ namespace StardewDesktopPet
         public bool SoundEnabled { get; set; }
         // 真实动物/人物叫声（assets/sing）；关闭后全部回退到复古程序音效。
         public bool AnimalVoiceEnabled { get; set; }
+        // 所有音效（真实叫声 + 复古程序音）的统一音量，0~100。
+        public int Volume { get; set; }
         public bool KeyboardDanceEnabled { get; set; }
         public int FriendshipPoints { get; set; }
         public int BreakReminderMinutes { get; set; }
@@ -38,6 +40,7 @@ namespace StardewDesktopPet
             ActivityLevel = 5;
             SoundEnabled = true;
             AnimalVoiceEnabled = true;
+            Volume = 100;
             KeyboardDanceEnabled = true;
             FriendshipPoints = 50;
             BreakReminderMinutes = 45;
@@ -45,7 +48,8 @@ namespace StardewDesktopPet
             LastY = -1;
         }
 
-        private static string GetConfigPath()
+        // 配置、统计、错误日志共用的数据目录：%APPDATA%\StardewDesktopPet
+        internal static string GetAppDataDir()
         {
             string dir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -54,7 +58,12 @@ namespace StardewDesktopPet
             {
                 Directory.CreateDirectory(dir);
             }
-            return Path.Combine(dir, "config.ini");
+            return dir;
+        }
+
+        private static string GetConfigPath()
+        {
+            return Path.Combine(GetAppDataDir(), "config.ini");
         }
 
         public static PetConfig Load()
@@ -120,6 +129,10 @@ namespace StardewDesktopPet
                             bool av;
                             if (bool.TryParse(val, out av)) cfg.AnimalVoiceEnabled = av;
                             break;
+                        case "Volume":
+                            int vol;
+                            if (int.TryParse(val, out vol)) cfg.Volume = Math.Max(0, Math.Min(100, vol));
+                            break;
                         case "KeyboardDanceEnabled":
                             bool kd;
                             if (bool.TryParse(val, out kd)) cfg.KeyboardDanceEnabled = kd;
@@ -166,6 +179,7 @@ namespace StardewDesktopPet
                 sb.AppendLine("ActivityLevel=" + ActivityLevel);
                 sb.AppendLine("SoundEnabled=" + SoundEnabled);
                 sb.AppendLine("AnimalVoiceEnabled=" + AnimalVoiceEnabled);
+                sb.AppendLine("Volume=" + Volume);
                 sb.AppendLine("KeyboardDanceEnabled=" + KeyboardDanceEnabled);
                 sb.AppendLine("FriendshipPoints=" + FriendshipPoints);
                 sb.AppendLine("BreakReminderMinutes=" + BreakReminderMinutes);

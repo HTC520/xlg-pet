@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
@@ -25,7 +26,16 @@ namespace StardewDesktopPet
                 return RunSelfTest();
             }
 
-
+            // 全局异常处理：UI 线程异常记录后继续运行，致命异常记录并提示日志位置。
+            try
+            {
+                ErrorLog.InstallHandlers();
+            }
+            catch (Exception ex)
+            {
+                // 注册失败（极老的系统）不影响启动，只是没有日志。
+                ErrorLog.Report("Startup", ex);
+            }
 
             bool createdNew;
             using (Mutex singleInstance = new Mutex(true, "StardewDesktopPet_SingleInstance_Mutex", out createdNew))
@@ -279,7 +289,115 @@ namespace StardewDesktopPet
                 return false;
             }
             SoundEngine.StopAll();
+
+            // 音量：按比例缩放 16-bit PCM，头部与时长不变；越界音量会被夹到 0~100。
+            byte[] half = SoundEngine.ScalePcm(probe, 50);
+            byte[] muted = SoundEngine.ScalePcm(probe, 0);
+            byte[] over = SoundEngine.ScalePcm(probe, 500);
+            bool volumeOk = half != null && half.Length == probe.Length &&
+                SoundEngine.GetDurationMs(half) == SoundEngine.GetDurationMs(probe) &&
+                muted != null && BitConverter.ToInt16(muted, 44) == 0 &&
+                over != null && over.Length == probe.Length &&
+                Math.Abs(BitConverter.ToInt16(half, 44) - BitConverter.ToInt16(probe, 44) / 2) <= 1 &&
+                Math.Abs(BitConverter.ToInt16(half, 200) - BitConverter.ToInt16(probe, 200) / 2) <= 1;
+            if (volumeOk)
+            {
+                // 改音量会重建缓存，并按新音量正常播放。
+                int restored = SoundEngine.Volume;
+                try
+                {
+                    SoundEngine.Volume = 50;
+                    volumeOk = SoundEngine.CachedClipCount == 0 &&
+                        SoundEngine.Volume == 50 &&
+                        SoundEngine.Play(probe, "selftest_volume", true) &&
+                        SoundEngine.CachedClipCount == 1;
+                    SoundEngine.Volume = 500; // 越界夹到 100
+                    volumeOk = volumeOk && SoundEngine.Volume == 100 && SoundEngine.CachedClipCount == 0;
+                    SoundEngine.Volume = restored;
+                }
+                catch
+                {
+                    SoundEngine.Volume = restored;
+                    volumeOk = false;
+                }
+            }
+            if (!volumeOk)
+            {
+                Console.Error.WriteLine("Sound volume validation failed.");
+                return false;
+            }
+            SoundEngine.StopAll();
             return true;
+        }
+
+        /// <summary>
+        /// 全局错误日志：以前没有任何全局异常处理，一出错桌宠就无声消失。
+        /// 这里用临时文件验证「能写入、含异常信息与调用栈、5 秒内同一处重复异常被抑制、
+        /// 不同异常照常各记一条」。
+        /// </summary>
+        // 日志探针：固定调用点，见 ValidateErrorLog。
+        // 必须「真的抛出再捕获」：new 出来没抛过的异常没有调用栈。
+        private static bool ErrorProbe(string message)
+        {
+            try
+            {
+                throw new InvalidOperationException(message);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return ErrorLog.Report("SelfTest", ex);
+            }
+        }
+
+        private static bool ValidateErrorLog()
+        {
+            string path = Path.Combine(Path.GetTempPath(), "StardewPet_selftest_error.log");
+            ErrorLog.PathOverride = path;
+            try
+            {
+                File.Delete(path);
+                ErrorLog.Reset();
+                // 探针必须从同一个调用点发出：日志按「异常 + 调用栈首帧」识别同一处错误，
+                // 写在不同源码行上会被（正确地）当成不同的错误。
+                bool first = ErrorProbe("ERRORLOG_PROBE_A");
+                bool duplicate = ErrorProbe("ERRORLOG_PROBE_A");
+                bool other = ErrorLog.Report("SelfTest2", new ApplicationException("ERRORLOG_PROBE_B"));
+                string text = File.Exists(path) ? File.ReadAllText(path) : string.Empty;
+                if (!first || duplicate || !other ||
+                    text.IndexOf("ERRORLOG_PROBE_A") < 0 ||
+                    text.IndexOf("ERRORLOG_PROBE_B") < 0 ||
+                    text.IndexOf("[SelfTest]") < 0 ||
+                    text.IndexOf("ErrorProbe") < 0 ||        // 调用栈里有探针方法名（不依赖系统语言）
+                    text.IndexOf("System.InvalidOperationException") < 0)
+                {
+                    Console.Error.WriteLine("Error log validation failed: first=" + first +
+                        " duplicate=" + duplicate + " other=" + other + " length=" + text.Length);
+                    return false;
+                }
+                // 第三条不同记录要带出「上一条被抑制」的计数。
+                ErrorLog.Reset();
+                ErrorProbe("ERRORLOG_PROBE_C");
+                ErrorProbe("ERRORLOG_PROBE_C");
+                ErrorLog.Report("SelfTest3", new ApplicationException("ERRORLOG_PROBE_D"));
+                text = File.ReadAllText(path);
+                if (text.IndexOf("+1 repeats") < 0)
+                {
+                    Console.Error.WriteLine("Error log repeat-suppression validation failed.");
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("Error log validation threw: " + ex.Message);
+                return false;
+            }
+            finally
+            {
+                try { File.Delete(path); } catch { }
+                ErrorLog.PathOverride = null;
+                ErrorLog.Reset();
+            }
         }
 
         /// <summary>
@@ -344,6 +462,61 @@ namespace StardewDesktopPet
                 }
             }
             return true;
+        }
+
+        /// <summary>
+        /// 分辨率 / 显示器变更后的位置恢复：宠物必须被夹回「与它重叠最多的那块屏」的工作区内；
+        /// 已经在可见位置时不能被挪动。纯函数，便于自检。
+        /// </summary>
+        private static bool ValidateScreenRecovery()
+        {
+            Rectangle[] screens =
+            {
+                new Rectangle(0, 0, 1920, 1040),      // 主屏工作区（任务栏占 40px）
+                new Rectangle(1920, 0, 1080, 1080)    // 右侧副屏
+            };
+            Rectangle onSecond = new Rectangle(2400, 300, 64, 64);
+            Rectangle onFirst = new Rectangle(500, 900, 64, 64);
+            if (PetWindow.ResolveVisibleBounds(onSecond, screens) != screens[1] ||
+                PetWindow.ResolveVisibleBounds(onFirst, screens) != screens[0] ||
+                // 完全落在所有屏幕之外：取中心最近的屏
+                PetWindow.ResolveVisibleBounds(new Rectangle(5000, 200, 64, 64), screens) != screens[1] ||
+                PetWindow.ResolveVisibleBounds(new Rectangle(-1000, 200, 64, 64), screens) != screens[0])
+            {
+                return false;
+            }
+            if (PetWindow.ResolveVisibleBounds(onSecond, new Rectangle[0]) != Rectangle.Empty)
+            {
+                return false;
+            }
+
+            Size window = new Size(112, 118); // 64px 精灵 + 画布边距
+            // 在屏内的合法位置：原样保留。
+            Point keep = PetWindow.ClampIntoWorkArea(300, 300, window, screens[0], 24, 44, 10);
+            // 掉到屏幕右边之外：夹回右边界。
+            Point right = PetWindow.ClampIntoWorkArea(2000, 300, window, screens[0], 24, 44, 10);
+            // 掉到屏幕下方之外：夹回底部（地板）。
+            Point bottom = PetWindow.ClampIntoWorkArea(300, 2000, window, screens[0], 24, 44, 10);
+            // 负坐标：夹回主屏左/上边界。
+            Point neg = PetWindow.ClampIntoWorkArea(-500, -500, window, screens[0], 24, 44, 10);
+            return keep.X == 300 && keep.Y == 300 &&
+                   right.X == screens[0].Right - window.Width + 24 - 6 &&
+                   bottom.Y == screens[0].Bottom - (window.Height - 10) &&
+                   neg.X == screens[0].Left - 24 + 6 && neg.Y == screens[0].Top - 44 + 6;
+        }
+
+        /// <summary>
+        /// 密码框里敲键盘不能冒出字符气泡：焦点控件是密码框（ES_PASSWORD）或按键是软件注入时，
+        /// 只计数、不显示内容。纯函数，便于自检。
+        /// </summary>
+        private static bool ValidatePasswordPrivacy()
+        {
+            const int ES_PASSWORD = 0x0020;
+            return InputMonitor.ShouldRevealText(false, 0) &&
+                InputMonitor.ShouldRevealText(false, 0x50010000) &&
+                !InputMonitor.ShouldRevealText(false, ES_PASSWORD) &&
+                !InputMonitor.ShouldRevealText(false, ES_PASSWORD | 0x50010000) &&
+                !InputMonitor.ShouldRevealText(true, 0);
         }
 
         private static int RunSelfTest()
@@ -518,6 +691,30 @@ namespace StardewDesktopPet
                 return 16;
             }
 
+            if (!ValidateErrorLog())
+            {
+                Console.Error.WriteLine("Global error log validation failed.");
+                return 17;
+            }
+
+            if (!ValidateScreenRecovery())
+            {
+                Console.Error.WriteLine("Screen-change recovery validation failed.");
+                return 18;
+            }
+
+            if (!ValidatePasswordPrivacy())
+            {
+                Console.Error.WriteLine("Password-field privacy validation failed.");
+                return 19;
+            }
+
+            if (new PetConfig().Volume != 100)
+            {
+                Console.Error.WriteLine("Default volume validation failed.");
+                return 20;
+            }
+
             int petCount = Enum.GetValues(typeof(PetType)).Length;
             int animCount = Enum.GetValues(typeof(PetAnim)).Length;
             int emoteCount = Enum.GetValues(typeof(EmoteType)).Length;
@@ -527,7 +724,7 @@ namespace StardewDesktopPet
                 if (PixelSprites.IsFoodEmote(em)) foodCount++;
             }
             Console.WriteLine(string.Format(
-                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline verified.",
+                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + error log + screen-change recovery + password-field privacy verified.",
                 petCount, animCount, emoteCount, foodCount));
             return 0;
         }

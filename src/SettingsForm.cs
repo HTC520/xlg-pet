@@ -18,7 +18,7 @@ namespace StardewDesktopPet
             ShowInTaskbar = false;
             // 层级由 PetWindow 统一管理（跟随置顶设置 / 全屏游戏让位）。
             TopMost = false;
-            Size = new Size(380, 482);
+            Size = new Size(380, 524);
             BackColor = ColorTranslator.FromHtml("#FCD89D");
             DoubleBuffered = true;
 
@@ -141,7 +141,39 @@ namespace StardewDesktopPet
                 PetVoice.Enabled = cfg.AnimalVoiceEnabled;
                 cfg.Save();
             };
-            y += 30;
+            y += 34;
+
+            // Volume slider：统一作用于真实叫声与复古音。
+            Label lblVolume = AddLabel(string.Format("音量：{0}%", cfg.Volume), 20, y);
+            TrackBar tbVolume = AddTrackBar(0, 100, cfg.Volume, 175, y - 4, 180);
+            bool previewing = false;
+            Action playPreview = () =>
+            {
+                if (previewing || tbVolume.Value == 0) return;
+                previewing = true;
+                try
+                {
+                    // 松手时听一下新音量；拖动过程中不出声。
+                    bool restored = PetVoice.Enabled;
+                    PetVoice.Enabled = true;
+                    bool ok = PetVoice.TestPlay(_ownerPet.Config.Pet);
+                    PetVoice.Enabled = restored;
+                    if (!ok && cfg.SoundEnabled) RetroAudio.PlayChirp();
+                }
+                finally
+                {
+                    previewing = false;
+                }
+            };
+            tbVolume.ValueChanged += (s, e) =>
+            {
+                if (cfg.Volume == tbVolume.Value) return;
+                lblVolume.Text = string.Format("音量：{0}%", tbVolume.Value);
+                _ownerPet.SetVolume(tbVolume.Value);
+            };
+            tbVolume.MouseUp += (s, e) => playPreview();
+            tbVolume.KeyUp += (s, e) => playPreview();
+            y += 36;
 
             CheckBox cbAutoStart = AddCheck("开机自动启动（Windows 启动文件夹）", AutoStartHelper.IsEnabled(), 22, y);
             cbAutoStart.CheckedChanged += (s, e) =>
@@ -203,7 +235,13 @@ namespace StardewDesktopPet
 
         public void RefreshSettings()
         {
-            Controls.Clear();
+            // Controls.Clear() 只移除不释放，每次刷新都会泄漏一批字体/滚动条句柄。
+            while (Controls.Count > 0)
+            {
+                Control c = Controls[0];
+                Controls.RemoveAt(0);
+                c.Dispose();
+            }
             BuildControls();
             Invalidate();
         }

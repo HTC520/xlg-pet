@@ -50,6 +50,7 @@ Usage: python tools/decode_sing.py
 import math
 import os
 import struct
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, 'assets', 'sing')
@@ -289,7 +290,36 @@ def write_pcm(path, rate, channel_data):
     return len(pcm), peak, out_rms, out_dc, clipped
 
 
+def is_stale():
+    """True when the PCM outputs must be regenerated.
+
+    build.bat calls with --if-stale so a normal rebuild does not redo the ~1 minute
+    pure-Python decode. Fresh means: every expected output exists and none of the
+    source WAVs (or this script) is newer than it. A 2-second tolerance keeps a
+    fresh git clone -- where every file gets the same checkout timestamp --
+    from decoding once for nothing.
+    """
+    if not os.path.isdir(DST_DIR):
+        return True
+    srcs = [os.path.join(SRC_DIR, f) for f in os.listdir(SRC_DIR)
+            if f.lower().endswith('.wav')]
+    if not srcs:
+        return True
+    newest_input = max([os.path.getmtime(s) for s in srcs] + [os.path.getmtime(__file__)])
+    for src in srcs:
+        name = os.path.basename(src)
+        dst = os.path.join(DST_DIR, ALIASES.get(name, name.lower()))
+        if not os.path.exists(dst):
+            return True
+        if os.path.getmtime(dst) + 2.0 < newest_input:
+            return True
+    return False
+
+
 def main():
+    if '--if-stale' in sys.argv[1:] and not is_stale():
+        print('voice clips up to date (%d files) -- skipping decode' % len(os.listdir(DST_DIR)))
+        return
     if not os.path.isdir(SRC_DIR):
         raise SystemExit('missing ' + SRC_DIR)
     if not os.path.isdir(DST_DIR):

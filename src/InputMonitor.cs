@@ -136,58 +136,142 @@ namespace StardewDesktopPet
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern int MapVirtualKey(uint uCode, uint uMapType);
 
+        // LLKHF_INJECTED：由软件（自动填充、远程控制、输入法注入）写入的按键，不是人敲的。
+        private const uint LLKHF_INJECTED = 0x10;
+        // ES_PASSWORD：原生密码编辑框样式。
+        private const int ES_PASSWORD = 0x0020;
+        private const int GWL_STYLE = -16;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GUITHREADINFO
+        {
+            public int cbSize;
+            public uint flags;
+            public IntPtr hwndActive;
+            public IntPtr hwndFocus;
+            public IntPtr hwndCapture;
+            public IntPtr hwndMenuOwner;
+            public IntPtr hwndMoveSize;
+            public IntPtr hwndCaret;
+            public RECT rcCaret;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        private static extern int GetWindowLongW(IntPtr hWnd, int nIndex);
+
+        /// <summary>
+        /// 这次按键是否可以在头顶气泡里显示内容。injected=软件注入、focusedStyle 含 ES_PASSWORD
+        /// （焦点在密码框）时都不显示。纯函数，供自检覆盖。
+        /// 说明：只能识别原生密码框（WinForms/系统对话框等）；浏览器或 WPF 自绘的密码框识别不了，
+        /// 这类场景可以关掉「按键字符气泡」。
+        /// </summary>
+        public static bool ShouldRevealText(bool injected, int focusedStyle)
+        {
+            if (injected) return false;
+            return (focusedStyle & ES_PASSWORD) == 0;
+        }
+
+        /// <summary>当前焦点控件的窗口样式（GWL_STYLE）；取不到时返回 0（视为普通控件）。</summary>
+        private static int GetFocusedStyle()
+        {
+            try
+            {
+                GUITHREADINFO gti = new GUITHREADINFO();
+                gti.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+                // 取前台线程（idThread=0 表示前台线程）的信息。
+                if (!GetGUIThreadInfo(0, ref gti) || gti.hwndFocus == IntPtr.Zero) return 0;
+                return GetWindowLongW(gti.hwndFocus, GWL_STYLE);
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
         private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0)
+            try
             {
-                int msg = wParam.ToInt32();
-                KBDLLHOOKSTRUCT kbd = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-
-                if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+                if (nCode >= 0)
                 {
-                    if (_heldKeys.Add(kbd.vkCode))
+                    int msg = wParam.ToInt32();
+                    KBDLLHOOKSTRUCT kbd = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+
+                    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
                     {
-                        Interlocked.Increment(ref _pendingKeys);
-                        _lastKeySlot = (int)(kbd.vkCode % 3);
-                        string text = KeyToText(kbd.vkCode);
-                        lock (_textLock)
+                        if (_heldKeys.Add(kbd.vkCode))
                         {
-                            if (_pendingText.Length >= 8)
+                            bool injected = (kbd.flags & LLKHF_INJECTED) != 0;
+                            Interlocked.Increment(ref _pendingKeys);
+                            _lastKeySlot = (int)(kbd.vkCode % 3);
+                            // 密码框 / 软件注入的按键：照常计入统计（不含内容），但不显示字符。
+                            if (ShouldRevealText(injected, GetFocusedStyle()))
                             {
-                                _pendingText = _pendingText.Substring(_pendingText.Length - 6);
+                                string text = KeyToText(kbd.vkCode);
+                                lock (_textLock)
+                                {
+                                    if (_pendingText.Length >= 8)
+                                    {
+                                        _pendingText = _pendingText.Substring(_pendingText.Length - 6);
+                                    }
+                                    _pendingText += text;
+                                }
                             }
-                            _pendingText += text;
                         }
                     }
+                    else if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+                    {
+                        _heldKeys.Remove(kbd.vkCode);
+                    }
                 }
-                else if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
-                {
-                    _heldKeys.Remove(kbd.vkCode);
-                }
+            }
+            catch (Exception ex)
+            {
+                // 低级钩子回调里的异常会被抛回原生调用方并导致进程崩溃，必须就地吃掉并记录。
+                ErrorLog.Report("KeyboardHook", ex);
             }
             return CallNextHookEx(_kbHookId, nCode, wParam, lParam);
         }
 
         private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0)
+            try
             {
-                int msg = wParam.ToInt32();
-                if (msg == WM_LBUTTONDOWN)
+                if (nCode >= 0)
                 {
-                    Interlocked.Increment(ref _pendingLeftClicks);
-                    _lastKeySlot = 0;
+                    int msg = wParam.ToInt32();
+                    if (msg == WM_LBUTTONDOWN)
+                    {
+                        Interlocked.Increment(ref _pendingLeftClicks);
+                        _lastKeySlot = 0;
+                    }
+                    else if (msg == WM_RBUTTONDOWN)
+                    {
+                        Interlocked.Increment(ref _pendingRightClicks);
+                        _lastKeySlot = 2;
+                    }
+                    else if (msg == WM_MBUTTONDOWN)
+                    {
+                        Interlocked.Increment(ref _pendingMiddleClicks);
+                        _lastKeySlot = 1;
+                    }
                 }
-                else if (msg == WM_RBUTTONDOWN)
-                {
-                    Interlocked.Increment(ref _pendingRightClicks);
-                    _lastKeySlot = 2;
-                }
-                else if (msg == WM_MBUTTONDOWN)
-                {
-                    Interlocked.Increment(ref _pendingMiddleClicks);
-                    _lastKeySlot = 1;
-                }
+            }
+            catch (Exception ex)
+            {
+                ErrorLog.Report("MouseHook", ex);
             }
             return CallNextHookEx(_mouseHookId, nCode, wParam, lParam);
         }

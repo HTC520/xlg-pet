@@ -8,6 +8,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace StardewDesktopPet
 {
@@ -22,7 +23,7 @@ namespace StardewDesktopPet
         public int MaxLife;
     }
 
-    public class PetWindow : Form
+    public partial class PetWindow : Form
     {
         private enum AIState
         {
@@ -96,59 +97,11 @@ namespace StardewDesktopPet
         private Point _lastDragScreen;
         private Point _dragStartForm;
 
-        private Point _foodTargetCenter;
-        private EmoteType _pendingFoodType = EmoteType.Hay;
-        private int _feedApproachTimeout;
-        // L 形靠近时当前 tick 的实际位移，朝向必须跟着它走，不能用残留的漫步方向。
-        private float _feedMoveX;
-        private float _feedMoveY;
-        // 追食物时锁定的阶段：0=先走 X 轴 / 1=先走 Y 轴。旧实现每 tick 重算
-        // 「哪个轴更远」，两轴距离接近时会在 X/Y 之间反复横跳，方向帧每帧翻转 → 走路闪烁。
-        private int _feedAxis;
-        private float _feedBeakX;   // 嘴部偏移在进场时固定，避免接近目标时符号来回翻转
-        private int _feedFacing;    // 本阶段稳定朝向，只在阶段切换时更新一次
-        private bool _foodOnDesk;
-        private bool _placedFoodActive;
-        private bool _feedPreviewActive;
-        private Point _previewFoodCenter;
-
-        // 进食阶段机：一口 = 动物 4 帧啄食 800ms / 人物四段分镜 1600ms。
-        private int _biteTotal;
-        private int _bitesRemaining;
-        private int _biteIndex;
-        private int _eatTicksInBite;
-        private bool _eatSequenceActive;
-        private int _bitePointsPerBite;
-        private int _bitePointsLast;
-
-        private const int AnimalBiteTicks = 16; // 20FPS 下 4 帧 × 200ms
-        private const int HumanBiteTicks = 32;  // 取出/举到嘴边/咀嚼/咽下 共 1600ms
-        private const float FeedTolerance = 4f; // 参考项目的紧公差
 
         private const int CanvasPadX = 24;
         private const int CanvasPadTop = 44;
         private const int CanvasPadBottom = 10;
 
-        // 托盘菜单使用的食物清单（含真实素材与原有特殊食物）。
-        private static readonly KeyValuePair<EmoteType, string>[] FoodList =
-        {
-            new KeyValuePair<EmoteType, string>(EmoteType.Hay, "🌾 干草"),
-            new KeyValuePair<EmoteType, string>(EmoteType.Parsnip, "🥕 防风草"),
-            new KeyValuePair<EmoteType, string>(EmoteType.Carrot, "🥕 胡萝卜"),
-            new KeyValuePair<EmoteType, string>(EmoteType.Strawberry, "🍓 草莓"),
-            new KeyValuePair<EmoteType, string>(EmoteType.Broccoli, "🥦 西兰花"),
-            new KeyValuePair<EmoteType, string>(EmoteType.Corn, "🌽 玉米"),
-            new KeyValuePair<EmoteType, string>(EmoteType.HotPepper, "🌶️ 辣椒"),
-            new KeyValuePair<EmoteType, string>(EmoteType.Starfruit, "⭐ 星之果实切片"),
-            new KeyValuePair<EmoteType, string>(EmoteType.Wheat, "🌾 小麦"),
-            new KeyValuePair<EmoteType, string>(EmoteType.GiantCauliflower, "🥬 巨型花椰菜"),
-            new KeyValuePair<EmoteType, string>(EmoteType.GiantMelon, "🍈 巨型甜瓜"),
-            new KeyValuePair<EmoteType, string>(EmoteType.GiantPowdermelon, "🍉 巨型粉红瓜"),
-            new KeyValuePair<EmoteType, string>(EmoteType.GiantPumpkin, "🎃 巨型南瓜"),
-            new KeyValuePair<EmoteType, string>(EmoteType.GiantQiFruit, "🔮 巨型齐果"),
-            new KeyValuePair<EmoteType, string>(EmoteType.VoidMayo, "🖤 虚空蛋黄酱"),
-            new KeyValuePair<EmoteType, string>(EmoteType.Stardrop, "★ 星之果实")
-        };
 
         public PetWindow()
         {
@@ -160,6 +113,7 @@ namespace StardewDesktopPet
             Stats = InputStats.Load();
             RetroAudio.Enabled = Config.SoundEnabled;
             PetVoice.Enabled = Config.AnimalVoiceEnabled;
+            SoundEngine.Volume = Config.Volume;
 
             _inputMonitor = new InputMonitor();
             _inputMonitor.Install();
@@ -213,8 +167,9 @@ namespace StardewDesktopPet
                 }
             };
 
-            // Place pet on screen
-            Screen scr = Screen.PrimaryScreen;
+            // Place pet on screen：上次位置按「它所在的那块屏」校验。
+            // 旧实现只认主屏，宠物上次在副屏保存的位置一启动就会被重置回主屏。
+            Screen scr = Screen.FromPoint(new Point(Config.LastX, Config.LastY));
             int spritePx = 16 * Config.Scale;
             if (Config.LastX >= scr.WorkingArea.Left - CanvasPadX &&
                 Config.LastX <= scr.WorkingArea.Right - spritePx &&
@@ -244,6 +199,105 @@ namespace StardewDesktopPet
             _zOrderTimer.Interval = 500;
             _zOrderTimer.Tick += OnZOrderTick;
             _zOrderTimer.Start();
+
+            // 分辨率变化 / 睡眠唤醒：这两个事件来自系统线程，必须切回 UI 线程再动窗口。
+            _displayHandler = delegate(object s, EventArgs e) { RunOnUi(EnsureVisibleOnScreen); };
+            _powerHandler = delegate(object s, PowerModeChangedEventArgs e)
+            {
+                if (e.Mode == PowerModes.Resume)
+                {
+                    RunOnUi(delegate
+                    {
+                        // 睡眠期间前台/层级可能已变，重排一次并强制重绘。
+                        ApplyZOrderToAll();
+                        _forceRender = true;
+                    });
+                }
+            };
+            SystemEvents.DisplaySettingsChanged += _displayHandler;
+            SystemEvents.PowerModeChanged += _powerHandler;
+        }
+
+        private readonly EventHandler _displayHandler;
+        private readonly PowerModeChangedEventHandler _powerHandler;
+
+        private void RunOnUi(Action action)
+        {
+            try
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke(action);
+            }
+            catch (Exception ex)
+            {
+                ErrorLog.Report("UiThread", ex);
+            }
+        }
+
+        // 解析率/显示器热插拔后，宠物可能落在已经不存在的区域。
+        private void EnsureVisibleOnScreen()
+        {
+            Rectangle[] workAreas = new Rectangle[Screen.AllScreens.Length];
+            for (int i = 0; i < workAreas.Length; i++)
+            {
+                workAreas[i] = Screen.AllScreens[i].WorkingArea;
+            }
+            Rectangle window = new Rectangle((int)_posX + CanvasPadX, (int)_posY + CanvasPadTop,
+                GetSpriteWidth(), GetSpriteHeight());
+            Rectangle bounds = ResolveVisibleBounds(window, workAreas);
+            if (bounds.IsEmpty) return;
+            Point fixedPos = ClampIntoWorkArea((int)_posX, (int)_posY,
+                new Size(GetWindowWidth(), GetWindowHeight()), bounds, CanvasPadX, CanvasPadTop, CanvasPadBottom);
+            _posX = fixedPos.X;
+            _posY = fixedPos.Y;
+            _forceRender = true;
+            if (Visible) RenderFrame();
+        }
+
+        /// <summary>
+        /// 宠物窗口与哪块屏重叠面积最大，就归那块屏；完全不重叠时取中心最近的屏。
+        /// 没有任何屏幕信息时返回 Rectangle.Empty。纯函数，供自检覆盖。
+        /// </summary>
+        public static Rectangle ResolveVisibleBounds(Rectangle window, Rectangle[] workAreas)
+        {
+            if (workAreas == null || workAreas.Length == 0) return Rectangle.Empty;
+            Rectangle best = workAreas[0];
+            long bestOverlap = -1;
+            long bestDistance = long.MaxValue;
+            int cx = window.Left + window.Width / 2;
+            int cy = window.Top + window.Height / 2;
+            foreach (Rectangle wa in workAreas)
+            {
+                // 手动算重叠面积：Rectangle.Intersect 在不相交时返回 Empty，但这里不依赖其符号约定。
+                int ox = Math.Max(0, Math.Min(window.Right, wa.Right) - Math.Max(window.Left, wa.Left));
+                int oy = Math.Max(0, Math.Min(window.Bottom, wa.Bottom) - Math.Max(window.Top, wa.Top));
+                long overlap = (long)ox * oy;
+                int wx = wa.Left + wa.Width / 2;
+                int wy = wa.Top + wa.Height / 2;
+                long dist = (long)(cx - wx) * (cx - wx) + (long)(cy - wy) * (cy - wy);
+                if (overlap > bestOverlap || (overlap == bestOverlap && dist < bestDistance))
+                {
+                    best = wa;
+                    bestOverlap = overlap;
+                    bestDistance = dist;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// 把窗口左上角夹进工作区（与 UpdatePhysicsAndAI 的边界一致）。纯函数，供自检覆盖。
+        /// </summary>
+        public static Point ClampIntoWorkArea(int x, int y, Size window, Rectangle work,
+            int padX, int padTop, int padBottom)
+        {
+            int minX = work.Left - padX + 6;
+            int maxX = work.Right - window.Width + padX - 6;
+            int minY = work.Top - padTop + 6;
+            int maxY = work.Bottom - (window.Height - padBottom);
+            if (maxX < minX) maxX = minX;
+            if (maxY < minY) maxY = minY;
+            return new Point(Math.Max(minX, Math.Min(maxX, x)), Math.Max(minY, Math.Min(maxY, y)));
         }
 
         protected override CreateParams CreateParams
@@ -456,6 +510,19 @@ namespace StardewDesktopPet
 
         private void OnTick(object sender, EventArgs e)
         {
+            // 定时器回调里的异常不能把整个进程带走；记录后下一 tick 继续。
+            try
+            {
+                TickCore();
+            }
+            catch (Exception ex)
+            {
+                ErrorLog.Report("Tick", ex);
+            }
+        }
+
+        private void TickCore()
+        {
             _animCounter++;
             _statsSaveCounter++;
             if (_dizzyCooldown > 0) _dizzyCooldown--;
@@ -478,7 +545,9 @@ namespace StardewDesktopPet
             ProcessBites();
             UpdateParticles();
 
-            if (Visible)
+            // 空闲时位置、帧、表情都没变：跳过重绘与 UpdateLayeredWindow。
+            // 站立帧约每 500ms 才换一帧，旧实现不管有没有变化都每 50ms 重画一遍。
+            if (Visible && IsFrameDirty())
             {
                 RenderFrame();
             }
@@ -947,14 +1016,19 @@ namespace StardewDesktopPet
             return anchor;
         }
 
-        private void RenderFrame()
-        {
-            int w = GetWindowWidth();
-            int h = GetWindowHeight();
-            int spriteW = GetSpriteWidth();
-            int spriteH = GetSpriteHeight();
+        // ---- 空闲脏检查：上一帧用到的「决定画面」的全部输入 ----
+        private Bitmap _lastRenderSprite;
+        private int _lastRenderX = int.MinValue;
+        private int _lastRenderY = int.MinValue;
+        private int _lastRenderOffX = int.MinValue;
+        private int _lastRenderOffY = int.MinValue;
+        private bool _lastRenderShadow;
+        private bool _forceRender = true;
 
-            PetAnim anim = PetAnim.Idle;
+        /// <summary>取本 tick 应显示的精灵帧（不做任何绘制）。纯读取，供脏检查复用。</summary>
+        private Bitmap ResolveFrameSprite(out int petOffsetX, out int petOffsetY, out bool shadow)
+        {
+            PetAnim anim;
             switch (_state)
             {
                 case AIState.Action:
@@ -1017,6 +1091,52 @@ namespace StardewDesktopPet
                 sprite = PixelSprites.GetPetFrame(Config.Pet, anim, frameIdx, eatDir);
             }
 
+            petOffsetX = 0;
+            petOffsetY = 0;
+            if (_state == AIState.KeyboardDance)
+            {
+                petOffsetX = (_danceBeatFrame == 0 ? -1 : 1) * Math.Max(1, Config.Scale / 4);
+                petOffsetY = _danceBeatFrame == 0 ? -Math.Max(1, Config.Scale / 2) : 0;
+            }
+            shadow = _state != AIState.Drag && _state != AIState.Fall;
+            return sprite;
+        }
+
+        // 这些输入都没变且没有飘浮表情时，画面与上一帧逐像素相同。
+        private bool IsFrameDirty()
+        {
+            if (_forceRender) return true;
+            if (_particles.Count > 0) return true;
+            int offX, offY;
+            bool shadow;
+            Bitmap sprite = ResolveFrameSprite(out offX, out offY, out shadow);
+            return sprite != _lastRenderSprite || (int)_posX != _lastRenderX || (int)_posY != _lastRenderY ||
+                   offX != _lastRenderOffX || offY != _lastRenderOffY || shadow != _lastRenderShadow;
+        }
+
+        private void MarkRendered(Bitmap sprite, int offX, int offY, bool shadow)
+        {
+            _lastRenderSprite = sprite;
+            _lastRenderX = (int)_posX;
+            _lastRenderY = (int)_posY;
+            _lastRenderOffX = offX;
+            _lastRenderOffY = offY;
+            _lastRenderShadow = shadow;
+            _forceRender = false;
+        }
+
+        private void RenderFrame()
+        {
+            int w = GetWindowWidth();
+            int h = GetWindowHeight();
+            int spriteW = GetSpriteWidth();
+            int spriteH = GetSpriteHeight();
+
+            int petOffsetX, petOffsetY;
+            bool shadow;
+            Bitmap sprite = ResolveFrameSprite(out petOffsetX, out petOffsetY, out shadow);
+            MarkRendered(sprite, petOffsetX, petOffsetY, shadow);
+
             using (Bitmap canvas = new Bitmap(w, h, PixelFormat.Format32bppArgb))
             using (Graphics g = Graphics.FromImage(canvas))
             {
@@ -1025,25 +1145,16 @@ namespace StardewDesktopPet
                 g.PixelOffsetMode = PixelOffsetMode.Half;
 
                 // Soft shadow on ground when near floor
-                if (_state != AIState.Drag && _state != AIState.Fall)
+                if (shadow)
                 {
-                    using (SolidBrush shadow = new SolidBrush(Color.FromArgb(65, 20, 15, 10)))
+                    using (SolidBrush shadowBrush = new SolidBrush(Color.FromArgb(65, 20, 15, 10)))
                     {
                         int sw = (int)(spriteW * 0.72f);
                         int sh = Math.Max(4, Config.Scale * 2);
                         int sx = (w - sw) / 2;
                         int sy = CanvasPadTop + spriteH - sh / 2 - 2;
-                        g.FillEllipse(shadow, sx, sy, sw, sh);
+                        g.FillEllipse(shadowBrush, sx, sy, sw, sh);
                     }
-                }
-
-                // Small bounce while reacting to a key press; no keyboard prop under the pet.
-                int petOffsetX = 0;
-                int petOffsetY = 0;
-                if (_state == AIState.KeyboardDance)
-                {
-                    petOffsetX = (_danceBeatFrame == 0 ? -1 : 1) * Math.Max(1, Config.Scale / 4);
-                    petOffsetY = _danceBeatFrame == 0 ? -Math.Max(1, Config.Scale / 2) : 0;
                 }
 
                 // Draw crisp pixel sprite. Only program-drawn sprites need a horizontal
@@ -1126,6 +1237,48 @@ namespace StardewDesktopPet
             Config.Save();
         }
 
+        /// <summary>
+        /// 设置统一音量（0~100）。只改配置与播放器，不出声——设置窗口的滑块拖动时每格都会调用，
+        /// 由调用方决定何时试听。
+        /// </summary>
+        public void SetVolume(int volume)
+        {
+            int v = Math.Max(0, Math.Min(100, volume));
+            Config.Volume = v;
+            SoundEngine.Volume = v;
+            Config.Save();
+        }
+
+        // 试听是临时动作：不改开关、不强行打开复古音，播完立刻恢复原状态。
+        private void PlayVoicePreview()
+        {
+            PetVoice.Enabled = true;
+            bool ok = PetVoice.TestPlay(Config.Pet);
+            PetVoice.Enabled = Config.AnimalVoiceEnabled;
+            if (!ok)
+            {
+                if (Config.SoundEnabled) RetroAudio.PlayChirp();
+                ShowSpeech("这个伙伴还没有专属叫声，先听个复古音吧~", 2400);
+            }
+        }
+
+        private void OpenErrorLog()
+        {
+            if (!ErrorLog.HasEntries)
+            {
+                ShowSpeech("目前没有任何错误记录，一切正常~ 🌿", 2400);
+                return;
+            }
+            try
+            {
+                System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + ErrorLog.LogPath + "\"");
+            }
+            catch (Exception ex)
+            {
+                ErrorLog.Report("OpenErrorLog", ex);
+            }
+        }
+
         public void TriggerPetting()
         {
             if (!Visible) ToggleVisibility();
@@ -1138,217 +1291,6 @@ namespace StardewDesktopPet
             ShowSpeech(StardewData.GetRandomQuote(Config.Pet), 3400);
         }
 
-        public void StartFoodPlacement(EmoteType food)
-        {
-            if (!Visible) ToggleVisibility();
-            AbortEating();
-
-            Screen scr = Screen.FromPoint(GetPetCenter());
-            int halfW = GetSpriteWidth() / 2 + 6;
-            int halfH = GetSpriteHeight() / 2 + 6;
-            Rectangle validBounds = new Rectangle(
-                scr.WorkingArea.Left + halfW,
-                scr.WorkingArea.Top + halfH,
-                Math.Max(20, scr.WorkingArea.Width - halfW * 2),
-                Math.Max(20, scr.WorkingArea.Height - halfH * 2));
-
-            _pendingFoodType = food;
-            _feedPreviewActive = true;
-            ShowSpeech("在桌面上左键点击放置食物，右键取消~", 2800);
-            _foodOverlay.BeginPlacement(food, Config.Scale, validBounds);
-        }
-
-        // 参考项目：放置预览跟着光标走时，宠物先转头看向食物，并轻轻挪一小步。
-        private void OnFoodPreviewMoved(Point center)
-        {
-            if (!_feedPreviewActive) return;
-            _previewFoodCenter = center;
-            float dx = center.X - GetPetCenter().X;
-            // 预览跟随光标时用较宽的死区，光标在宠物身上左右晃动不会让朝向来回翻。
-            if (Math.Abs(dx) > 24f) _facingLeft = dx < 0;
-
-            if (_state == AIState.Idle && Math.Abs(dx) > 40f)
-            {
-                Screen scr = Screen.FromPoint(GetPetCenter());
-                float step = Math.Max(-1.2f, Math.Min(1.2f, dx * 0.02f));
-                _posX = Clamp(_posX + step,
-                    scr.WorkingArea.Left - CanvasPadX + 6,
-                    scr.WorkingArea.Right - GetWindowWidth() + CanvasPadX - 6);
-            }
-        }
-
-        private void OnFoodPlaced(Point center, EmoteType food)
-        {
-            // 先结束"预览"状态再复位，避免 AbortEating 把刚放下的食物一起清掉。
-            _feedPreviewActive = false;
-            AbortEating();
-            _foodTargetCenter = center;
-            _pendingFoodType = food;
-            _placedFoodActive = true;
-            _feedPreviewActive = false;
-            _state = AIState.FeedApproach;
-            // L 形走位每 tick 只走一个轴，所需 tick ≈ 曼哈顿距离 / 速度；超时按距离给，
-            // 固定 10 秒会让大屏上的远距离食物还没走到就开始「对着空气吃」。
-            Point start = GetPetCenter();
-            float rawDx = center.X - start.X;
-            float rawDy = center.Y - start.Y;
-            float manhattan = Math.Abs(rawDx) + Math.Abs(rawDy);
-            float speed = Math.Max(1f, Config.MoveSpeed * 1.35f);
-            _feedApproachTimeout = Math.Min(900, Math.Max(200, (int)Math.Ceiling(manhattan / speed) + 60));
-
-            // 一次锁定：主轴、嘴部偏移、起始朝向。追食物全程不再逐 tick 重选轴，
-            // 否则两轴距离接近时方向帧会每 tick 在左右/上下之间翻转 → 走路来回闪。
-            _feedBeakX = (rawDx >= 0 ? 1f : -1f) * GetSpriteWidth() * 0.16f;
-            float dx = rawDx - _feedBeakX;
-            float dy = rawDy - GetSpriteHeight() * 0.16f;
-            _feedAxis = Math.Abs(dx) >= Math.Abs(dy) ? 0 : 1;
-            _feedFacing = ResolveFacingDirection(_feedAxis == 0 ? dx : 0f,
-                _feedAxis == 1 ? dy : 0f, Config.FreeRoam, _facingLeft);
-            _feedMoveX = 0f;
-            _feedMoveY = 0f;
-            ApplyZOrderToAll(); // 宠物本体必须盖在桌面食物之上
-            ShowSpeech("发现好吃的了！冲鸭~ 🏃", 2200);
-        }
-
-        // 到达食物后不再 ClearFood()：食物留在桌面，宠物对着它吃。
-        private void CompleteFoodEat()
-        {
-            BeginEating(_pendingFoodType, _placedFoodActive && _foodOverlay.IsPlaced);
-        }
-
-        public void FeedPet(EmoteType food)
-        {
-            if (!Visible) ToggleVisibility();
-            AbortEating();
-            BeginEating(food, false);
-        }
-
-        private int GetBiteDurationTicks()
-        {
-            return PixelSprites.IsHuman(Config.Pet) ? HumanBiteTicks : AnimalBiteTicks;
-        }
-
-        // 开始一次进食分镜。fromDesk=true 时桌面食物全程保留并逐口缩小。
-        private void BeginEating(EmoteType food, bool fromDesk)
-        {
-            // 熔炉不吃东西：投入食物 → 炉火跳动 → 化作一缕烟，食物按残骸流程淡出。
-            if (Config.Pet == PetType.Furnace)
-            {
-                RetroAudio.PlayEat();
-                SpawnParticle(EmoteType.Sparkle);
-                SpawnParticle(EmoteType.Smile);
-                ShowSpeech("丢进炉子里啦…噼啪！化作一缕烟~ 🔥", 3200);
-                if (fromDesk) _foodOverlay.BeginDismiss();
-                _foodOnDesk = false;
-                _state = AIState.Happy;
-                _stateTicksRemaining = 26;
-                return;
-            }
-
-            _pendingFoodType = food;
-            _foodOnDesk = fromDesk;
-            _state = AIState.Eat;
-            _eatSequenceActive = true;
-            _biteTotal = StardewData.GetBiteCount(food);
-            _bitesRemaining = _biteTotal;
-            _biteIndex = 0;
-            _eatTicksInBite = 0;
-            _stateTicksRemaining = _biteTotal * GetBiteDurationTicks() + 26;
-
-            int totalPoints = StardewData.GetFoodPoints(Config.Pet, food);
-            _bitePointsPerBite = totalPoints / _biteTotal;
-            _bitePointsLast = totalPoints - _bitePointsPerBite * (_biteTotal - 1);
-
-            if (_biteTotal > 1)
-            {
-                ShowSpeech("哇！好大的食物，我分 " + _biteTotal + " 口慢慢吃~", 3000);
-            }
-            // 统一层级：进食期间食物可见，但宠物盖在它上面。
-            ApplyZOrderToAll();
-        }
-
-        // 一口 = 动物 4 帧啄食（800ms）/ 人物四段分镜（1600ms）。
-        // 每口结束结算好感度、说一句台词、让桌面食物缩一档。
-        private void ProcessBites()
-        {
-            if (!_eatSequenceActive || _state != AIState.Eat) return;
-
-            int duration = GetBiteDurationTicks();
-            _eatTicksInBite++;
-            if (_stateTicksRemaining > 0) _stateTicksRemaining--;
-            if (_eatTicksInBite < duration) return;
-
-            _eatTicksInBite = 0;
-            int bite = _biteIndex + 1;
-            int pts = (bite >= _biteTotal) ? _bitePointsLast : _bitePointsPerBite;
-            Config.FriendshipPoints += pts;
-            Config.Save();
-
-            // 人物用「手中食物」表现，不再额外飘一个食物表情，避免重复。
-            if (!PixelSprites.IsHuman(Config.Pet)) SpawnParticle(_pendingFoodType);
-            PlayEatSound();
-            ShowSpeech(StardewData.GetBiteReaction(Config.Pet, _pendingFoodType, bite, _biteTotal),
-                _biteTotal > 1 ? 2600 : 4000);
-
-            if (_foodOnDesk && _foodOverlay != null && _foodOverlay.IsPlaced)
-            {
-                _foodOverlay.SetFoodProgress(bite, _biteTotal);
-            }
-
-            if (_statusCard != null && _statusCard.Visible)
-            {
-                _statusCard.RefreshCard();
-            }
-
-            _biteIndex++;
-            _bitesRemaining = _biteTotal - _biteIndex;
-            if (_bitesRemaining > 0) return;
-
-            SpawnParticle(EmoteType.Smile);
-            SpawnParticle(EmoteType.Heart);
-            FinishEating();
-        }
-
-        // 参考项目收尾顺序：先恢复 AI 状态，再播「食物→残骸 300ms→消失」，笑脸并行。
-        private void FinishEating()
-        {
-            _eatSequenceActive = false;
-            _bitesRemaining = 0;
-            _eatTicksInBite = 0;
-            _state = AIState.Happy;
-            _stateTicksRemaining = 26;
-
-            if (_foodOnDesk && _foodOverlay != null && _foodOverlay.IsPlaced)
-            {
-                _foodOverlay.BeginDismiss();
-            }
-            _foodOnDesk = false;
-        }
-
-        // 拖拽、切换角色、手动动作、取消放置等都会打断进食；必须把阶段机与桌面食物一起复位，
-        // 否则 AIState.Eat 会让物理循环直接 return，宠物会永久卡住。
-        private void AbortEating()
-        {
-            bool interrupted = _eatSequenceActive || _feedPreviewActive ||
-                _state == AIState.Eat || _state == AIState.FeedApproach;
-            _eatSequenceActive = false;
-            _bitesRemaining = 0;
-            _biteIndex = 0;
-            _eatTicksInBite = 0;
-            _foodOnDesk = false;
-            _feedPreviewActive = false;
-            _feedMoveX = 0f;
-            _feedMoveY = 0f;
-
-            if (!interrupted) return;
-            if (_foodOverlay != null && _foodOverlay.IsPlaced) _foodOverlay.ClearFood();
-            _placedFoodActive = false;
-            if (_state == AIState.Eat || _state == AIState.FeedApproach)
-            {
-                _state = AIState.Idle;
-                _stateTicksRemaining = 40;
-            }
-        }
 
         public void ShowDailyFortune()
         {
@@ -1653,6 +1595,7 @@ namespace StardewDesktopPet
         private ToolStripMenuItem _miVoice;
         private ToolStripMenuItem _miKeyboardDance;
         private ToolStripMenuItem _miToggleVisible;
+        private readonly Dictionary<int, ToolStripMenuItem> _volumeMenuItems = new Dictionary<int, ToolStripMenuItem>();
         private ToolStripMenuItem _actionMenu;
         private readonly Dictionary<PetType, ToolStripMenuItem> _petMenuItems = new Dictionary<PetType, ToolStripMenuItem>();
         private readonly Dictionary<int, ToolStripMenuItem> _scaleMenuItems = new Dictionary<int, ToolStripMenuItem>();
@@ -1696,6 +1639,7 @@ namespace StardewDesktopPet
             menu.Items.Add("📖 打开宠物日记", null, (s, e) => OpenStatusCard());
             menu.Items.Add("📊 查看键鼠统计", null, (s, e) => OpenStatsForm());
             menu.Items.Add("⚙ 详细设置...", null, (s, e) => OpenSettingsForm());
+            menu.Items.Add("📝 查看错误日志", null, (s, e) => OpenErrorLog());
             menu.Items.Add(new ToolStripSeparator());
 
             ToolStripMenuItem switchMenu = new ToolStripMenuItem("🐾 切换星露谷伙伴");
@@ -1781,16 +1725,25 @@ namespace StardewDesktopPet
             ToolStripMenuItem miVoiceTest = new ToolStripMenuItem("▶ 试听当前伙伴叫声", null, (s, e) =>
             {
                 // 试听是临时动作：不改配置、不强行打开复古音开关，播完立刻恢复原状态。
-                PetVoice.Enabled = true;
-                bool ok = PetVoice.TestPlay(Config.Pet);
-                PetVoice.Enabled = Config.AnimalVoiceEnabled;
-                if (!ok)
-                {
-                    if (Config.SoundEnabled) RetroAudio.PlayChirp();
-                    ShowSpeech("这个伙伴还没有专属叫声，先听个复古音吧~", 2400);
-                }
+                PlayVoicePreview();
             });
             menu.Items.Add(miVoiceTest);
+
+            // 音量：SoundPlayer 没有音量接口，由 SoundEngine 在加载时按比例缩放 PCM 实现。
+            ToolStripMenuItem volumeMenu = new ToolStripMenuItem("🔊 音量");
+            foreach (int vol in new[] { 0, 25, 50, 75, 100 })
+            {
+                int captured = vol;
+                ToolStripMenuItem item = new ToolStripMenuItem(
+                    vol == 0 ? "静音" : string.Format("{0}%", vol), null, (s, e) =>
+                    {
+                        SetVolume(captured);
+                        PlayVoicePreview(); // 菜单选档是离散操作，立即听一下新音量
+                    });
+                _volumeMenuItems[vol] = item;
+                volumeMenu.DropDownItems.Add(item);
+            }
+            menu.Items.Add(volumeMenu);
 
             ToolStripMenuItem breakMenu = new ToolStripMenuItem("⏰ 休息喝水提醒");
             foreach (int mins in new[] { 0, 25, 45, 60 })
@@ -1831,6 +1784,7 @@ namespace StardewDesktopPet
             _miSound.Checked = Config.SoundEnabled;
             _miVoice.Checked = Config.AnimalVoiceEnabled;
             _miKeyboardDance.Checked = Config.KeyboardDanceEnabled;
+            foreach (var kv in _volumeMenuItems) kv.Value.Checked = (kv.Key == Config.Volume);
 
             foreach (var kv in _petMenuItems) kv.Value.Checked = (kv.Key == Config.Pet);
             foreach (var kv in _scaleMenuItems) kv.Value.Checked = (kv.Key == Config.Scale);
@@ -1946,6 +1900,8 @@ namespace StardewDesktopPet
                 if (_appIcon != null) _appIcon.Dispose();
                 _menu.Dispose();
             }
+            SystemEvents.DisplaySettingsChanged -= _displayHandler;
+            SystemEvents.PowerModeChanged -= _powerHandler;
             base.Dispose(disposing);
         }
     }

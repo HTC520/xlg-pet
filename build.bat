@@ -1,23 +1,29 @@
 @echo off
 chcp 65001 >nul
-set CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe
+setlocal
 
+rem csc.exe: prefer the 64-bit Framework, fall back to the 32-bit one so the
+rem build also works on 32-bit Windows (the old script hard-coded Framework64).
+set CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe
+if not exist "%CSC%" set CSC=C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe
 if not exist "%CSC%" (
-    echo [Error] .NET Framework 4.0 csc.exe not found at %CSC%
+    echo [Error] .NET Framework 4.0 csc.exe not found (looked in Framework64 and Framework^).
     exit /b 1
 )
 
 echo Compiling StardewPet.exe ...
 
 rem Regenerate + validate the PCM voice clips when Python is available.
-rem The checked-in assets\sing\pcm\*.wav are used as-is otherwise.
+rem --if-stale: skip the slow pure-Python decode unless a source WAV, the decoder
+rem script or an output changed. Without Python the checked-in
+rem assets\sing\pcm\*.wav are embedded as-is.
 where python >nul 2>&1
 if not errorlevel 1 (
   rem Guard against the Windows Store python stub, which cannot run scripts.
   python -c "import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)" >nul 2>&1
   if not errorlevel 1 (
-    echo Regenerating PCM voice clips ...
-    python tools\decode_sing.py
+    echo Checking PCM voice clips ...
+    python tools\decode_sing.py --if-stale
     if errorlevel 1 (
       echo [Error] Voice clip decode failed!
       exit /b 1

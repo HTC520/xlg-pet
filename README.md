@@ -1,6 +1,6 @@
 # 星露谷物语桌面宠物 (Stardew Desktop Pet)
 
-一款专为 Windows 打造的纯原生星露谷物语（Stardew Valley）风格桌面宠物应用。基于 Windows .NET Framework 分层透明窗口（Per-Pixel Alpha）与无锯齿像素缩放绘制，零外部依赖，双击 `StardewPet.exe` 即可运行！
+一款专为 Windows 打造的纯原生星露谷物语（Stardew Valley）风格桌面宠物应用。基于 Windows .NET Framework 分层透明窗口（Per-Pixel Alpha）与无锯齿像素缩放绘制，零外部依赖，到 [Releases](https://github.com/HTC520/xlg-pet/releases) 下载 `StardewPet.exe` 双击即可运行！
 
 ## 功能特色
 
@@ -42,31 +42,69 @@
     - 播放层统一走 `SoundEngine` 的**常驻播放器**：`SoundPlayer.Play()` 是异步的，绝不能 `using (...) { Play(); }`，否则 `Dispose()` 会立刻 `Stop()` 并把声音掐断（表现为完全没声音）。每段音效只 `Load()` 一次并常驻内存；同一段仍在播放时不会重复触发，避免长叫声被下一口进食打断成「卡带」。复古程序音也走同一个播放器
     - 新增音效后重跑 `python tools/decode_sing.py`，并在 `build.bat` / `PetVoice.AllClipNames` 中登记即可
   - **按键字符气泡与统计**：敲击键盘时宠物头顶冒出与对白同款木框气泡显示刚按下的字符（连打合并，约 1.9 秒淡出）；当对白正在显示时，按键气泡自动排到对白上方，绝不遮挡对白。点击鼠标则显示 `L` / `R` / `M`。本地统计今日/累计键鼠次数、手速与近 7 日柱状图，按键内容只在内存中短暂显示，绝不写入磁盘或上传
+    - **密码框保护**：焦点在原生密码输入框（`ES_PASSWORD` 样式，如系统登录框、WinForms 密码框）或按键由软件注入（自动填充、远程控制）时，照常计入按键次数，但**不显示字符**，屏幕录制 / 共享时不会露出密码。浏览器与 WPF 自绘的密码框无法从系统层面识别，这类场景可以关掉「💬 按键字符气泡」
   - **鼠标穿透与详细设置**：可开启 `👻 鼠标穿透`（通过托盘随时关闭），调节大小（2x~~5x）、移动速度、活跃度（1~~10）、显示/隐藏及开机自启
+- **音量控制**：托盘 `🔊 音量`（静音 / 25% / 50% / 75% / 100%）与详细设置里的音量滑块，统一作用于真实叫声与复古音效，松手后自动播放一段当前伙伴的声音作为试听；音量保存在配置的 `Volume=` 里。`SoundPlayer` 本身没有音量接口，实现方式是加载时按比例缩放 16-bit PCM 样本（时长、音高不变）
+- **多显示器与显示变化**：启动时按「上次位置所在的那块屏」恢复（不再一律拉回主屏）；拖拽可以把宠物放到任意一块屏幕，漫步范围自动跟随所在的屏幕。分辨率变化、显示器热插拔后自动把宠物夹回「与它重叠最多的屏幕」的工作区内；睡眠唤醒后重排窗口层级。注意：宠物自己漫步不会跨屏，只有拖拽能跨过去
+- **全局异常处理与错误日志**：以前任何一处抛异常都会让桌宠无声消失；现在 UI 线程的异常会被记录并继续运行，鼠标键盘钩子回调里的异常就地记录而不会导致进程崩溃，无法恢复的致命异常会记录日志并提示日志位置再退出。日志位于 `%APPDATA%\StardewDesktopPet\error.log`（5 秒内同一处的重复错误只计数、超过 256KB 自动截断），托盘 `📝 查看错误日志` 可直接定位到文件
+- **空闲时不白重绘**：站立不动、没有飘浮表情、帧序号和位置都没变时，跳过重绘和 `UpdateLayeredWindow`；站立的 2 帧动画约每 500ms 才换一帧，所以静止时的绘制次数从 20 次/秒降到约 2 次/秒
 - **统一窗口层级与游戏免打扰**（置顶开关对所有窗口生效）：
   - `📌 窗口置顶` 同时作用于宠物本体、对白气泡、按键字符气泡、桌面食物以及日记 / 统计 / 设置 / 熔炉面板；取消勾选后气泡不会再单独浮在最上层
   - `🎮 全屏游戏时自动让位`（默认开启，托盘菜单与详细设置中均可选）：检测到前台无边框全屏窗口（例如英雄联盟无边框模式、全屏播放器）时，把桌宠所有窗口排到该全屏窗口之后，并暂停按键字符气泡；退出全屏或 Alt+Tab 后自动恢复原本的置顶状态。菜单弹出期间不切换层级，避免影响菜单首次点击
   - 普通最大化窗口（只占工作区）不会被误判为全屏；放食物时的鼠标预览属于主动交互，仍会临时置顶以保证能点到
-- **配置与统计保存**：偏好设置（含 `TopMost`、`AvoidFullscreen`、`SoundEnabled`、`AnimalVoiceEnabled` 等）保存至 `%APPDATA%\StardewDesktopPet\config.ini`，键鼠统计保存至 `%APPDATA%\StardewDesktopPet\stats.ini`。
+- **配置与统计保存**：偏好设置（含 `TopMost`、`AvoidFullscreen`、`SoundEnabled`、`AnimalVoiceEnabled`、`Volume` 等）保存至 `%APPDATA%\StardewDesktopPet\config.ini`，键鼠统计保存至 `%APPDATA%\StardewDesktopPet\stats.ini`，错误日志保存至同目录的 `error.log`。
 
-## 编译与运行
+## 获取与编译
 
-直接双击运行目录中的 `StardewPet.exe`，或者运行 `build.bat` 重新编译：
+- **直接使用**：到 [Releases](https://github.com/HTC520/xlg-pet/releases) 下载 `StardewPet.exe`，双击即可运行，无需安装、无外部依赖。
+- **自己编译**：exe **不再提交进源码仓库**（见 `.gitignore`），克隆后运行 `build.bat` 生成：
 
 ```bat
 build.bat
 ```
 
-可选自检（验证全部角色 × 动作 × 帧尺寸、方向、表情、食物、动作目录、窗口层级规则、进食流程、防闪烁走位、14 段音效的 PCM 波形质量与真实异步播放路径、键鼠统计）：
+  - 依赖 Windows 自带的 .NET Framework 4.0（`csc.exe`，优先 64 位目录，找不到时回退 32 位目录）。
+  - 如果系统里有可用的 Python 3.6+，构建前会检查并按需重新生成 / 校验 `assets/sing/pcm/*.wav`（`tools/decode_sing.py --if-stale`，源音频、解码脚本和产物都没变就跳过这段较慢的纯 Python 解码）；没有 Python 时直接使用仓库里已生成好的 PCM 文件，同样可以编译。
+
+可选自检（验证全部角色 × 动作 × 帧尺寸、方向、表情、食物、动作目录、窗口层级规则、进食流程、防闪烁走位、14 段音效的 PCM 波形质量与真实异步播放路径、音量缩放、键鼠统计、错误日志的写入 / 重复抑制、分辨率变化后的位置恢复、密码框不显示字符）：
 
 ```bat
 StardewPet.exe --self-test
 ```
 
-> 自检成功会输出 `SELF_TEST_OK: 18 pets x 12 anims x 2 frames + directional sprites + 23 emotes (13 real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline verified.`
+> 自检成功会输出 `SELF_TEST_OK: 18 pets x 12 anims x 2 frames + directional sprites + 23 emotes (13 real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + error log + screen-change recovery + password-field privacy verified.`
+
+### 帧对照图（改过取帧 / 方向映射后必跑）
+
+自检里的断言和代码出自同一份假设，光靠断言发现不了「白牛横着平移正面站姿帧」这类取错行的 bug。`tools\dump_frames.bat` 会把程序**实际取到**的每个角色 × 4 方向 × 走路 4 帧、以及进食 4 帧画成放大对照图到 `Temp\frames\` 并打开：
+
+```bat
+tools\dump_frames.bat                    # 全部角色
+tools\dump_frames.bat --row Ostrich      # 单个角色放大 8 倍单独核对
+```
+
+核对要点：每一行 4 组应依次是「正面朝下 / 侧面朝右 / 背面朝上 / 侧面朝左」，每组内 4 帧腿部交替且朝向不变，「左」应是「右」的水平镜像。
 
 ## 说明
 
 - 程序图标使用 `assets/food/Starfruit.png` 生成的杨桃图标（exe 图标与窗口图标）；任务栏右下角的托盘小图标仍按当前宠物精灵实时生成，逻辑不变。
 - 精灵图来源：用户提供的 `assets/` 星露谷角色/动物素材与 `assets/food/` 食物素材；早期版本参考 `Penguin123121/Stardew-Valley-Chicken-Pet` 与 `feikelez/kele-desktop-pet`。所有素材均已嵌入 exe。
-- 星露谷物语角色与素材版权归 ConcernedApe 所有，本项目仅供个人学习与娱乐使用。
+- **授权**：源代码（`src/`、`tools/`、`build.bat`、文档）以 [MIT License](LICENSE) 发布。星露谷物语的角色、精灵、物品与音频版权归 ConcernedApe 所有，`assets/` 下的素材**不在 MIT 范围内**，仅出于个人学习与娱乐目收录，不得用于商业用途。
+
+## 源码结构
+
+| 文件 | 职责 |
+|---|---|
+| `src/Program.cs` | 入口、单实例、全局异常处理注册、`--self-test` 自检 |
+| `src/PetWindow.cs` | 主窗口、AI 主循环（`OnTick`）、渲染脏检查、窗口层级、托盘菜单、多显示器 / 电源事件 |
+| `src/PetWindow.Feeding.cs` | 投喂、追食物走位（L 形路径）、进食阶段机（与 `PetWindow.cs` 是同一个 partial class） |
+| `src/PixelSprites.cs` | 精灵表取帧、方向行映射、走路 4 帧、人物进食合成帧、食物缩略图 |
+| `src/PixelSprites.Art.cs` | 代码绘制的像素美术（字符网格、调色板、`RenderGrid`） |
+| `src/SoundEngine.cs` | 常驻 PCM 播放器、全局节流、音量缩放 |
+| `src/PetVoice.cs` | 角色 → 叫声素材映射、轮换、音效波形自检 |
+| `src/ErrorLog.cs` | 错误日志（写入、重复抑制、截断） |
+| `src/InputMonitor.cs` | 全局键鼠钩子、按键文本、密码框 / 注入按键过滤 |
+| `src/PetConfig.cs` | 配置读写（`config.ini`）与应用数据目录 |
+| 其它 `*.cs` | 气泡、食物、熔炉、日记、统计、设置等窗口与数据 |
+| `tools/decode_sing.py` | ADPCM → PCM 转码与波形校验 |
+| `tools/FrameDump.cs` + `tools/dump_frames.bat` | 帧对照图导出（开发用） |

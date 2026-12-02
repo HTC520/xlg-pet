@@ -27,10 +27,74 @@ namespace StardewDesktopPet
         private static string _lastKey;
         private static int _lastStartTick;
         private static int _lastDurationMs;
+        private static int _volume = 100;
 
         public static int CachedClipCount
         {
             get { lock (Sync) { return Players.Count; } }
+        }
+
+        /// <summary>
+        /// 统一音量 0~100。System.Media.SoundPlayer 本身没有音量接口，所以这里在加载时
+        /// 按比例预缩放 16-bit PCM 样本（时长、音高不变）。改音量会清空常驻播放器缓存，
+        /// 下次播放按新音量重新生成；拖动滑块不会无限堆积播放器。
+        /// </summary>
+        public static int Volume
+        {
+            get { lock (Sync) { return _volume; } }
+            set
+            {
+                int v = Math.Max(0, Math.Min(100, value));
+                lock (Sync)
+                {
+                    if (v == _volume) return;
+                    _volume = v;
+                    ResetPlayers();
+                }
+            }
+        }
+
+        private static void ResetPlayers()
+        {
+            foreach (SoundPlayer p in Players.Values)
+            {
+                try { p.Stop(); } catch { }
+                // SoundPlayer 的 Dispose 只释放托管资源，此时没有声音在播，安全。
+                try { p.Dispose(); } catch { }
+            }
+            Players.Clear();
+            _lastKey = null;
+            _lastStartTick = 0;
+            _lastDurationMs = 0;
+        }
+
+        /// <summary>
+        /// 返回按音量缩放后的 PCM WAV 副贝（头部 44 字节原样保留）。
+        /// 只处理 16-bit PCM；其它格式或数据不足时原样复制。纯函数，供自检覆盖。
+        /// </summary>
+        public static byte[] ScalePcm(byte[] wav, int volumePercent)
+        {
+            if (wav == null || wav.Length < 44) return null;
+            byte[] copy = (byte[])wav.Clone();
+            int k = Math.Max(0, Math.Min(100, volumePercent));
+            if (k == 100) return copy;
+            // format tag 必须是 1（PCM）且位深 16，否则不碰样本。
+            if (BitConverter.ToInt16(copy, 20) != 1 || BitConverter.ToInt16(copy, 34) != 16) return copy;
+            int declared = BitConverter.ToInt32(copy, 40);
+            int n = Math.Min(declared / 2, (copy.Length - 44) / 2);
+            double gain = k / 100.0;
+            for (int i = 0; i < n; i++)
+            {
+                int offset = 44 + i * 2;
+                short s = BitConverter.ToInt16(copy, offset);
+                double v = Math.Round(s * gain);
+                if (v > short.MaxValue) v = short.MaxValue;
+                if (v < short.MinValue) v = short.MinValue;
+                short scaled = (short)v;
+                copy[offset] = (byte)scaled;
+                copy[offset + 1] = (byte)(scaled >> 8);
+            }
+            return copy;
         }
 
         /// <summary>从标准 PCM WAV 头计算时长（毫秒）；格式异常返回 0。</summary>
@@ -63,6 +127,11 @@ namespace StardewDesktopPet
         {
             if (wav == null || wav.Length < 44) return false;
             if (string.IsNullOrEmpty(key)) key = "default";
+            int volume = Volume;
+            // SoundPlayer 没有音量接口：加载前按当前音量缩放样本。
+            wav = ScalePcm(wav, volume);
+            if (wav == null) return false;
+            key = key + "@" + volume;
             int duration = GetDurationMs(wav);
 
             lock (Sync)
