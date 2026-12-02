@@ -290,6 +290,8 @@ namespace StardewDesktopPet
         // 分口进食时的每一口对白（bite 从 1 开始）。
         public static string GetBiteReaction(PetType pet, EmoteType food, int bite, int total)
         {
+            // 人物是「举手品尝」，不是低头啄食，用各自性格的专属台词。
+            if (PixelSprites.IsHuman(pet)) return GetHumanEatLine(pet, food, bite, total);
             if (!IsGiantCrop(food)) return GetFeedReaction(pet, food);
             if (bite >= total)
             {
@@ -304,6 +306,42 @@ namespace StardewDesktopPet
             };
             string line = lines[Math.Min(bite - 1, lines.Length - 1)];
             return string.Format(line, bite, total);
+        }
+
+        // 人物进食台词：每人 4 条，按吃到的第几口轮换；巨型作物附带 (n/4) 进度。
+        public static string GetHumanEatLine(PetType pet, EmoteType food, int bite, int total)
+        {
+            string[] lines;
+            switch (pet)
+            {
+                case PetType.Sebastian:
+                    lines = new[] { "…嗯，还行。", "嚼起来比想象中清爽。", "别盯着我看，我只是有点饿。", "肚子暖起来了。" };
+                    break;
+                case PetType.Emily:
+                    lines = new[] { "这份色彩真有能量！", "吃下去感觉能缝出一条新裙子~", "谢谢你，元气满满！", "甜甜的味道像布料一样柔软。" };
+                    break;
+                case PetType.Abigail:
+                    lines = new[] { "比石头好吃多了。", "要不要配点晶球一起吃？", "嘿嘿，吃完了继续去冒险！", "这个味道够怪，我喜欢。" };
+                    break;
+                case PetType.Haley:
+                    lines = new[] { "先拍张照再吃~", "嗯…意外地好吃，别告诉别人。", "吃完要记得补口红。", "偶尔尝尝这个也不赖。" };
+                    break;
+                case PetType.Penny:
+                    lines = new[] { "这个味道书里写过呢。", "谢谢你，我很喜欢。", "慢慢吃，别噎着。", "要是能分给孩子们一点就好了。" };
+                    break;
+                default:
+                    lines = new[] { "嚼嚼嚼…真好吃！", "谢谢你~", "再来一口！", "吃得好满足！" };
+                    break;
+            }
+
+            int index = Math.Min(Math.Max(0, bite - 1), lines.Length - 1);
+            string suffix = "";
+            if (total > 1)
+            {
+                suffix = " (" + bite + "/" + total + ")";
+                if (bite >= total) suffix += " 总算吃完了，好满足！";
+            }
+            return lines[index] + suffix;
         }
 
         public static string GetFeedReaction(PetType pet, EmoteType food)

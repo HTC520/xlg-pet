@@ -138,5 +138,15 @@ namespace StardewDesktopPet
                 SetWindowPos(hwnd, behind, 0, 0, 0, 0, ZOrderFlags);
             }
         }
+
+        /// <summary>
+        /// 让 hwnd 排在 lower 之上（进食时宠物本体必须盖住桌面食物）。
+        /// 两者都已在同一个 Z 序组里，这里只调整组内顺序。
+        /// </summary>
+        public static void PlaceAbove(IntPtr hwnd, IntPtr lower)
+        {
+            if (hwnd == IntPtr.Zero || lower == IntPtr.Zero || hwnd == lower) return;
+            SetWindowPos(hwnd, lower, 0, 0, 0, 0, ZOrderFlags);
+        }
     }
 }

@@ -17,6 +17,8 @@ namespace StardewDesktopPet
         public int MoveSpeed { get; set; }
         public int ActivityLevel { get; set; }
         public bool SoundEnabled { get; set; }
+        // 真实动物/人物叫声（assets/sing）；关闭后全部回退到复古程序音效。
+        public bool AnimalVoiceEnabled { get; set; }
         public bool KeyboardDanceEnabled { get; set; }
         public int FriendshipPoints { get; set; }
         public int BreakReminderMinutes { get; set; }
@@ -35,6 +37,7 @@ namespace StardewDesktopPet
             MoveSpeed = 3;
             ActivityLevel = 5;
             SoundEnabled = true;
+            AnimalVoiceEnabled = true;
             KeyboardDanceEnabled = true;
             FriendshipPoints = 50;
             BreakReminderMinutes = 45;
@@ -113,6 +116,10 @@ namespace StardewDesktopPet
                             bool se;
                             if (bool.TryParse(val, out se)) cfg.SoundEnabled = se;
                             break;
+                        case "AnimalVoiceEnabled":
+                            bool av;
+                            if (bool.TryParse(val, out av)) cfg.AnimalVoiceEnabled = av;
+                            break;
                         case "KeyboardDanceEnabled":
                             bool kd;
                             if (bool.TryParse(val, out kd)) cfg.KeyboardDanceEnabled = kd;
@@ -158,6 +165,7 @@ namespace StardewDesktopPet
                 sb.AppendLine("MoveSpeed=" + MoveSpeed);
                 sb.AppendLine("ActivityLevel=" + ActivityLevel);
                 sb.AppendLine("SoundEnabled=" + SoundEnabled);
+                sb.AppendLine("AnimalVoiceEnabled=" + AnimalVoiceEnabled);
                 sb.AppendLine("KeyboardDanceEnabled=" + KeyboardDanceEnabled);
                 sb.AppendLine("FriendshipPoints=" + FriendshipPoints);
                 sb.AppendLine("BreakReminderMinutes=" + BreakReminderMinutes);

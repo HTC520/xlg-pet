@@ -18,7 +18,7 @@ namespace StardewDesktopPet
             ShowInTaskbar = false;
             // 层级由 PetWindow 统一管理（跟随置顶设置 / 全屏游戏让位）。
             TopMost = false;
-            Size = new Size(380, 452);
+            Size = new Size(380, 482);
             BackColor = ColorTranslator.FromHtml("#FCD89D");
             DoubleBuffered = true;
 
@@ -125,11 +125,20 @@ namespace StardewDesktopPet
             };
             y += 30;
 
-            CheckBox cbSound = AddCheck("复古交互音效", cfg.SoundEnabled, 22, y);
+            CheckBox cbSound = AddCheck("复古交互音效（无专属叫声时的回退音）", cfg.SoundEnabled, 22, y);
             cbSound.CheckedChanged += (s, e) =>
             {
                 cfg.SoundEnabled = cbSound.Checked;
                 RetroAudio.Enabled = cfg.SoundEnabled;
+                cfg.Save();
+            };
+            y += 30;
+
+            CheckBox cbVoice = AddCheck("真实角色叫声（独立开关，不受复古音影响）", cfg.AnimalVoiceEnabled, 22, y);
+            cbVoice.CheckedChanged += (s, e) =>
+            {
+                cfg.AnimalVoiceEnabled = cbVoice.Checked;
+                PetVoice.Enabled = cfg.AnimalVoiceEnabled;
                 cfg.Save();
             };
             y += 30;

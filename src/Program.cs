@@ -68,6 +68,220 @@ namespace StardewDesktopPet
             return false;
         }
 
+        private static bool ValidateEating()
+        {
+            // 轴对齐 L 形靠近：进场锁定一个主轴，走完才切另一轴；双轴进入 4px 紧公差即到位。
+            float vx, vy;
+            int nextAxis;
+            if (!PetWindow.ResolveFeedStep(100f, 20f, 5f, 4f, 0, out nextAxis, out vx, out vy) ||
+                vx != 5f || vy != 0f || nextAxis != 0 ||
+                !PetWindow.ResolveFeedStep(10f, 100f, 5f, 4f, 1, out nextAxis, out vx, out vy) ||
+                vx != 0f || vy != 5f || nextAxis != 1 ||
+                PetWindow.ResolveFeedStep(3f, 3f, 5f, 4f, 0, out nextAxis, out vx, out vy) ||
+                vx != 0f || vy != 0f ||
+                !PetWindow.ResolveFeedStep(100f, 2f, 5f, 4f, 0, out nextAxis, out vx, out vy) || vx != 5f)
+            {
+                Console.Error.WriteLine("Feed approach (L-shaped path) validation failed.");
+                return false;
+            }
+
+            // 防「走路来回闪」：模拟两轴距离几乎相等的追食物过程，
+            // 全程轴只切换 1 次、朝向最多变化 1 次（旧实现会每 tick 在 X/Y 间横跳）。
+            float[] simStarts = { 100f, -100f };
+            foreach (float startD in simStarts)
+            {
+                float simX = startD;
+                float simY = startD < 0 ? -95f : 95f;
+                int axis = 0;
+                int switches = 0;
+                int directionChanges = 0;
+                int lastDir = -1;
+                bool arrived = false;
+                for (int tick = 0; tick < 300; tick++)
+                {
+                    float sx, sy;
+                    int nx;
+                    if (!PetWindow.ResolveFeedStep(simX, simY, 5f, 4f, axis,
+                        out nx, out sx, out sy))
+                    {
+                        arrived = true;
+                        break;
+                    }
+                    if (nx != axis) switches++;
+                    axis = nx;
+                    int dir = PetWindow.ResolveFacingDirection(sx, sy, true, false);
+                    if (lastDir >= 0 && dir != lastDir) directionChanges++;
+                    lastDir = dir;
+                    simX -= sx;
+                    simY -= sy;
+                }
+                if (!arrived || switches != 1 || directionChanges > 1 ||
+                    Math.Abs(simX) > 4f || Math.Abs(simY) > 4f)
+                {
+                    Console.Error.WriteLine("Feed approach must not flip direction every tick.");
+                    return false;
+                }
+            }
+
+            // 动物 4 帧进食列序列：小鸡/兔子/猫整行 4 帧，鸭子抬头低头交替，大动物/狗用低头两帧。
+            int[] chicken = { 0, 1, 2, 3 };
+            int[] duck = { 0, 2, 1, 3 };
+            int[] big = { 2, 3, 2, 3 };
+            for (int i = 0; i < 4; i++)
+            {
+                if (PixelSprites.GetEatColumn(PetType.WhiteChicken, i) != chicken[i] ||
+                    PixelSprites.GetEatColumn(PetType.Duck, i) != duck[i] ||
+                    PixelSprites.GetEatColumn(PetType.Goat, i) != big[i] ||
+                    PixelSprites.GetEatColumn(PetType.FarmDog, i) != big[i])
+                {
+                    Console.Error.WriteLine("Eat column validation failed at frame " + i);
+                    return false;
+                }
+            }
+
+            PetType[] eatPets =
+            {
+                PetType.WhiteChicken, PetType.Duck, PetType.Rabbit,
+                PetType.Goat, PetType.FarmCat, PetType.FarmDog
+            };
+            foreach (PetType pt in eatPets)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    Bitmap f = PixelSprites.GetPetEatFrame(pt, i, 0);
+                    if (!HasVisiblePixels(f) ||
+                        f.Width != PixelSprites.GetFrameWidth(pt) ||
+                        f.Height != PixelSprites.GetFrameHeight(pt))
+                    {
+                        Console.Error.WriteLine("Animal eat frame validation failed: " + pt + " / " + i);
+                        return false;
+                    }
+                }
+            }
+            if (!FramesDiffer(PixelSprites.GetPetEatFrame(PetType.WhiteChicken, 0, 0),
+                              PixelSprites.GetPetEatFrame(PetType.WhiteChicken, 1, 0)))
+            {
+                Console.Error.WriteLine("Animal eat frames must not be identical.");
+                return false;
+            }
+
+            // 人物进食统一使用同一张「站立」帧：5 人基底完全一致，
+            // 不与喝咖啡 / 拍照帧相同，两帧（frame 0/1）也不再各是一张不同姿势。
+            PetType[] humans =
+            {
+                PetType.Sebastian, PetType.Emily, PetType.Abigail, PetType.Haley, PetType.Penny
+            };
+            foreach (PetType human in humans)
+            {
+                if (PixelSprites.GetHumanEatRow(human) != 0 ||
+                    FramesDiffer(PixelSprites.GetPetFrame(human, PetAnim.Eat, 0),
+                                 PixelSprites.GetPetFrame(human, PetAnim.Idle, 0)) ||
+                    FramesDiffer(PixelSprites.GetPetFrame(human, PetAnim.Eat, 0),
+                                 PixelSprites.GetPetFrame(human, PetAnim.Eat, 1)) ||
+                    !FramesDiffer(PixelSprites.GetPetFrame(human, PetAnim.Eat, 0),
+                                  PixelSprites.GetPetFrame(human, PetAnim.Coffee, 0)))
+                {
+                    Console.Error.WriteLine("Human eat must use one shared standing frame: " + human);
+                    return false;
+                }
+            }
+
+            // 站立品尝：手中食物必须可见、逐口缩小、朝左时整体翻转。
+            Bitmap handFull = PixelSprites.GetHumanEatFrame(PetType.Penny, EmoteType.Starfruit, 1, 0, 1, 0, 1);
+            Bitmap handSmall = PixelSprites.GetHumanEatFrame(PetType.Penny, EmoteType.Starfruit, 1, 0, 1, 2, 4);
+            Bitmap handLeft = PixelSprites.GetHumanEatFrame(PetType.Penny, EmoteType.Starfruit, 1, 0, 3, 0, 1);
+            if (!HasVisiblePixels(handFull) || handFull.Width != 16 || handFull.Height != 32 ||
+                !FramesDiffer(handFull, handSmall) || !FramesDiffer(handFull, handLeft))
+            {
+                Console.Error.WriteLine("Human eat composite validation failed.");
+                return false;
+            }
+            Bitmap thumb = PixelSprites.GetFoodThumbnail(EmoteType.Starfruit, 10);
+            if (!HasVisiblePixels(thumb) || thumb.Width < 3 || thumb.Width > 10 || thumb.Height > 10)
+            {
+                Console.Error.WriteLine("Food thumbnail validation failed.");
+                return false;
+            }
+
+            if (StardewData.GetBiteCount(EmoteType.GiantPumpkin) != 4 ||
+                StardewData.GetBiteCount(EmoteType.Starfruit) != 1 ||
+                FoodOverlayForm.ResolveFoodScale(0, 4) != 1f ||
+                FoodOverlayForm.ResolveFoodScale(1, 4) != 0.75f ||
+                FoodOverlayForm.ResolveFoodScale(2, 4) != 0.5f ||
+                FoodOverlayForm.ResolveFoodScale(3, 4) != 0.25f)
+            {
+                Console.Error.WriteLine("Bite progress validation failed.");
+                return false;
+            }
+
+            string haleyLine = StardewData.GetBiteReaction(PetType.Haley, EmoteType.Starfruit, 1, 1);
+            string pennyLine = StardewData.GetBiteReaction(PetType.Penny, EmoteType.GiantPumpkin, 4, 4);
+            if (haleyLine.IndexOf("拍张照") < 0 || pennyLine.IndexOf("(4/4)") < 0)
+            {
+                Console.Error.WriteLine("Human eat dialogue validation failed.");
+                return false;
+            }
+            return true;
+        }
+
+        private static bool ValidateVoices()
+        {
+            string badClip;
+            if (!PetVoice.ValidateAllClips(out badClip))
+            {
+                Console.Error.WriteLine("Voice clip validation failed: " + badClip);
+                return false;
+            }
+            if (PetVoice.AllClipNames.Length != 14 ||
+                PetVoice.GetClipName(PetType.Duck, true) != "sing_duck.wav" ||
+                PetVoice.GetClipName(PetType.Haley, true) != "sing_human_eat.wav" ||
+                PetVoice.GetClipName(PetType.Haley, false) != null ||
+                PetVoice.GetClipName(PetType.WhiteChicken, true) == null ||
+                PetVoice.GetClipName(PetType.FarmDog, true) == null ||
+                PetVoice.GetClipName(PetType.Rabbit, true) != null ||
+                PetVoice.GetClipName(PetType.Furnace, true) != null ||
+                !PetVoice.HasVoice(PetType.FarmCat) || PetVoice.HasVoice(PetType.Rabbit) ||
+                !new PetConfig().AnimalVoiceEnabled)
+            {
+                Console.Error.WriteLine("Voice mapping / config validation failed.");
+                return false;
+            }
+            // 多个叫声必须轮换，不会每次都播同一段。
+            string a = PetVoice.GetClipName(PetType.WhiteChicken, true);
+            string b = PetVoice.GetClipName(PetType.WhiteChicken, true);
+            if (a == b)
+            {
+                Console.Error.WriteLine("Voice round-robin validation failed.");
+                return false;
+            }
+
+            // 时长必须落在合理区间（转码流水线不能把片段截断或拉长）。
+            foreach (string clip in PetVoice.AllClipNames)
+            {
+                int ms = SoundEngine.GetDurationMs(PetVoice.GetClip(clip));
+                if (ms < 80 || ms > 3000)
+                {
+                    Console.Error.WriteLine("Voice duration validation failed: " + clip + " " + ms + "ms");
+                    return false;
+                }
+            }
+
+            // 必须走真实的异步播放路径：过去只用 PlaySync 探测，
+            // 漏掉了「Play() 之后 using Dispose 把声音掐断」这个缺陷。
+            int before = SoundEngine.CachedClipCount;
+            byte[] probe = PetVoice.GetClip("sing_duck.wav");
+            if (!SoundEngine.Play(probe, "selftest_duck", true) ||
+                SoundEngine.CachedClipCount != before + 1 ||
+                !SoundEngine.Play(probe, "selftest_duck", false) ||
+                SoundEngine.CachedClipCount != before + 1)
+            {
+                Console.Error.WriteLine("SoundEngine persistent-player validation failed.");
+                return false;
+            }
+            SoundEngine.StopAll();
+            return true;
+        }
+
         private static int RunSelfTest()
         {
             foreach (PetType pt in Enum.GetValues(typeof(PetType)))
@@ -222,6 +436,18 @@ namespace StardewDesktopPet
                 return 13;
             }
 
+            if (!ValidateEating())
+            {
+                Console.Error.WriteLine("Eating sequence validation failed.");
+                return 14;
+            }
+
+            if (!ValidateVoices())
+            {
+                Console.Error.WriteLine("Pet voice validation failed.");
+                return 15;
+            }
+
             int petCount = Enum.GetValues(typeof(PetType)).Length;
             int animCount = Enum.GetValues(typeof(PetAnim)).Length;
             int emoteCount = Enum.GetValues(typeof(EmoteType)).Length;
@@ -231,7 +457,7 @@ namespace StardewDesktopPet
                 if (PixelSprites.IsFoodEmote(em)) foodCount++;
             }
             Console.WriteLine(string.Format(
-                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order verified.",
+                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 14 voice clips + audio pipeline verified.",
                 petCount, animCount, emoteCount, foodCount));
             return 0;
         }

@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Media;
 
 namespace StardewDesktopPet
 {
@@ -22,34 +21,24 @@ namespace StardewDesktopPet
 
         public static void PlayChirp()
         {
-            PlayBytes(ChirpWav);
+            PlayBytes(ChirpWav, "retro_chirp");
         }
 
         public static void PlayEat()
         {
-            PlayBytes(EatWav);
+            PlayBytes(EatWav, "retro_eat");
         }
 
         public static void PlayFortune()
         {
-            PlayBytes(FortuneWav);
+            PlayBytes(FortuneWav, "retro_fortune");
         }
 
-        private static void PlayBytes(byte[] wavData)
+        private static void PlayBytes(byte[] wavData, string key)
         {
             if (!Enabled || wavData == null) return;
-            try
-            {
-                using (MemoryStream ms = new MemoryStream(wavData))
-                using (SoundPlayer player = new SoundPlayer(ms))
-                {
-                    player.Play();
-                }
-            }
-            catch
-            {
-                // Ignore audio device failures silently
-            }
+            // 与真实叫声共用常驻播放器：异步 Play() 后 Dispose 会把声音掐断。
+            SoundEngine.Play(wavData, key, false);
         }
 
         private static byte[] BuildSequenceWav(double[] freqs, double[] durationsSec, double volume)

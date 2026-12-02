@@ -146,9 +146,10 @@ namespace StardewDesktopPet
             if (pet == PetType.FarmCat || pet == PetType.FarmDog) return true;
             if (IsHuman(pet))
             {
+                // 人物现在有独立的进食动作：不再回退到「喝咖啡 / 拍照」帧。
                 return anim == PetAnim.Idle || anim == PetAnim.Walk || anim == PetAnim.Happy ||
                        anim == PetAnim.Dance || anim == PetAnim.Sit || anim == PetAnim.LookUp ||
-                       anim == PetAnim.Coffee || anim == PetAnim.Sleep;
+                       anim == PetAnim.Coffee || anim == PetAnim.Sleep || anim == PetAnim.Eat;
             }
             return anim == PetAnim.Idle || anim == PetAnim.Walk || anim == PetAnim.Happy ||
                    anim == PetAnim.Sleep || anim == PetAnim.Drag || anim == PetAnim.Eat;
@@ -160,7 +161,7 @@ namespace StardewDesktopPet
             if (IsHuman(pet))
             {
                 if (anim == PetAnim.LieDown || anim == PetAnim.Drag) return PetAnim.Sit;
-                if (anim == PetAnim.Lick || anim == PetAnim.Eat) return PetAnim.Coffee;
+                if (anim == PetAnim.Lick) return PetAnim.Coffee;
                 return PetAnim.Idle;
             }
             if (anim == PetAnim.Lick || anim == PetAnim.Sit) return PetAnim.Idle;
@@ -241,7 +242,7 @@ namespace StardewDesktopPet
         }
 
         // 使用用户提供的真实精灵图；返回 false 时回退到程序化像素图。
-        private static bool TryGetAssetFrame(PetType pet, PetAnim anim, int frame, int direction, out Bitmap result)
+        private static bool TryGetAssetFrame(PetType pet, PetAnim anim, int frame, int direction, out Bitmap result, int eatFrame = -1)
         {
             result = null;
             string resource = GetAssetName(pet);
@@ -262,8 +263,9 @@ namespace StardewDesktopPet
                 // 4列×7/14行：行0-3 走路(下/右/上/左)，行4-5 站立，行6 进食；鸭子行更多。
                 if (anim == PetAnim.Eat)
                 {
+                    // 参考项目的小鸡进食：R6 四帧各播一次（200ms/帧），不是两帧来回切。
                     row = 6;
-                    col = frame & 1;
+                    col = eatFrame >= 0 ? GetEatColumn(pet, eatFrame) : (frame & 1);
                 }
                 else if (anim == PetAnim.Sleep)
                 {
@@ -298,7 +300,8 @@ namespace StardewDesktopPet
                 else if (anim == PetAnim.Happy || anim == PetAnim.Eat)
                 {
                     row = 4;
-                    col = 2 + (frame & 1);
+                    col = (anim == PetAnim.Eat && eatFrame >= 0)
+                        ? GetEatColumn(pet, eatFrame) : 2 + (frame & 1);
                 }
                 else if (anim == PetAnim.Walk)
                 {
@@ -318,7 +321,8 @@ namespace StardewDesktopPet
                 if (anim == PetAnim.Lick || anim == PetAnim.Eat)
                 {
                     row = 5;
-                    col = frame & 1;
+                    col = (anim == PetAnim.Eat && eatFrame >= 0)
+                        ? GetEatColumn(pet, eatFrame) : (frame & 1);
                 }
                 else if (anim == PetAnim.LieDown)
                 {
@@ -372,7 +376,14 @@ namespace StardewDesktopPet
                     row = 4;
                     col = frame & 1;
                 }
-                else if (anim == PetAnim.Coffee || anim == PetAnim.Eat || anim == PetAnim.Lick)
+                else if (anim == PetAnim.Eat)
+                {
+                    // 人物统一用「站立」那一帧做进食基底（R0-C0），不再各用一张持物动作帧；
+                    // 食物由 GetHumanEatFrame 叠画，绝不复用喝咖啡 / 拍照 / 举杯帧。
+                    row = GetHumanEatRow(pet);
+                    col = 0;
+                }
+                else if (anim == PetAnim.Coffee || anim == PetAnim.Lick)
                 {
                     row = 6;
                     col = frame & 1;
@@ -513,6 +524,156 @@ namespace StardewDesktopPet
             bmp = RenderGrid(grid, palette, GetFrameWidth(pet), GetFrameHeight(pet));
             Cache[key] = bmp;
             return bmp;
+        }
+
+        // 参考项目的 R6 是完整的 4 帧啄食循环（200ms/帧，播完一轮即止）。
+        // 不同动物素材的进食帧位置不同，这里统一给出 4 帧对应的列序列。
+        public static int GetEatColumn(PetType pet, int eatFrame)
+        {
+            int i = eatFrame & 3;
+            if (pet == PetType.Duck)
+            {
+                // 鸭子的 R6：C0/C1 抬头，C2/C3 低头入水 → 抬头/低头交替成啄食。
+                int[] duck = { 0, 2, 1, 3 };
+                return duck[i];
+            }
+            if (IsBigFarmAnimal(pet) || pet == PetType.FarmDog) return 2 + (i & 1);
+            if (pet == PetType.FarmCat || IsSmallFarmAnimal(pet)) return i;
+            return i & 1;
+        }
+
+        // 人物进食统一使用站立帧所在的行（R0），5 位角色完全一致，
+        // 不再按角色挑「手靠近脸 / 胸前持物」的不同动作行。
+        public static int GetHumanEatRow(PetType pet)
+        {
+            return 0;
+        }
+
+        // 动物进食：4 帧一次过的独立入口，不复用常规 2 帧循环。
+        public static Bitmap GetPetEatFrame(PetType pet, int eatFrame, int direction)
+        {
+            int col = GetEatColumn(pet, eatFrame);
+            string key = string.Format("eat4_{0}_{1}_{2}", pet, col, direction);
+            Bitmap bmp;
+            if (Cache.TryGetValue(key, out bmp)) return bmp;
+
+            Bitmap asset;
+            if (TryGetAssetFrame(pet, PetAnim.Eat, 0, direction, out asset, eatFrame))
+            {
+                Cache[key] = asset;
+                return asset;
+            }
+            bmp = GetPetFrame(pet, PetAnim.Eat, col & 1, direction);
+            Cache[key] = bmp;
+            return bmp;
+        }
+
+        // 食物表情是 32×32 画布（普通作物内容只占中间 16px）。
+        // 取非透明包围盒后再缩到手中尺寸，否则直接缩整张画布会让食物只剩几个像素。
+        public static Bitmap GetFoodThumbnail(EmoteType food, int size)
+        {
+            int s = Math.Max(3, size);
+            string key = "foodthumb_" + food + "_" + s;
+            Bitmap cached;
+            if (Cache.TryGetValue(key, out cached)) return cached;
+
+            Bitmap src = GetEmote(food);
+            int minX = src.Width, minY = src.Height, maxX = -1, maxY = -1;
+            for (int y = 0; y < src.Height; y++)
+            {
+                for (int x = 0; x < src.Width; x++)
+                {
+                    if (src.GetPixel(x, y).A <= 8) continue;
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+            if (maxX < minX)
+            {
+                minX = 0; minY = 0; maxX = src.Width - 1; maxY = src.Height - 1;
+            }
+
+            int cw = maxX - minX + 1;
+            int ch = maxY - minY + 1;
+            int dw = Math.Max(3, Math.Min(s, (int)Math.Round(s * (double)cw / Math.Max(cw, ch))));
+            int dh = Math.Max(3, Math.Min(s, (int)Math.Round(s * (double)ch / Math.Max(cw, ch))));
+            Bitmap thumb = new Bitmap(dw, dh, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(thumb))
+            {
+                g.Clear(Color.Transparent);
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                g.DrawImage(src, new Rectangle(0, 0, dw, dh),
+                    new Rectangle(minX, minY, cw, ch), GraphicsUnit.Pixel);
+            }
+            Cache[key] = thumb;
+            return thumb;
+        }
+
+        // 人物「站立品尝」：5 位角色统一站立帧 + 手中食物 + 点头 + 咀嚼像素。
+        // phase: 0 取出 / 1 举到嘴边 / 2 咀嚼 / 3 咽下；食物随口数逐档缩小。
+        public static Bitmap GetHumanEatFrame(PetType pet, EmoteType food, int phase,
+            int frame, int direction, int biteIndex, int totalBites)
+        {
+            int total = Math.Max(1, totalBites);
+            int step = Math.Max(0, Math.Min(biteIndex, total - 1));
+            string key = string.Format("humaneat_{0}_{1}_{2}_{3}_{4}_{5}_{6}",
+                pet, food, phase, frame & 1, direction, step, total);
+            Bitmap cached;
+            if (Cache.TryGetValue(key, out cached)) return cached;
+
+            // 5 位人物统一使用同一张站立帧：动画只靠点头 bob、食物上移 / 缩小 / 消失体现。
+            Bitmap baseFrame = GetPetFrame(pet, PetAnim.Idle, 0, direction);
+            int w = baseFrame.Width;
+            int h = baseFrame.Height;
+            Bitmap canvas = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(canvas))
+            {
+                g.Clear(Color.Transparent);
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+
+                int bob = (phase == 2 && (frame & 1) == 1) ? 1 : 0;
+                g.DrawImage(baseFrame, new Rectangle(0, bob, w, h),
+                    new Rectangle(0, 0, w, h), GraphicsUnit.Pixel);
+
+                // 先前海莉的持物基底帧带青色杯子/相机，需要擦除；改用站立帧后已无持物。
+                float remain = 1f - (float)step / total; // 100% → 75% → 50% → 25%
+                // 站立帧的脸在 y≈7~13：食物最大 6px 且停在胸口/下巴，
+                // 既看得出「举起来吃」，又不会糊住整张脸。
+                int size = Math.Max(3, (int)Math.Round(6 * remain));
+                if (phase == 2) size = Math.Max(3, size - 1); // 咀嚼时小一档
+                int fy;
+                switch (phase)
+                {
+                    case 0: fy = 19; break; // 取出：手中 / 胸前
+                    case 1: fy = 13; break; // 举到嘴边（下巴附近）
+                    case 2: fy = 14; break; // 咀嚼
+                    default: fy = 14; break;
+                }
+                if (phase != 3) // 咽下：食物已经吃完，不再画
+                {
+                    Bitmap foodBmp = GetFoodThumbnail(food, size);
+                    int fx = (w - foodBmp.Width) / 2;
+                    g.DrawImage(foodBmp, fx, fy + bob + (size - foodBmp.Height) / 2,
+                        foodBmp.Width, foodBmp.Height);
+                }
+
+                if (phase == 2)
+                {
+                    using (SolidBrush chew = new SolidBrush(Color.FromArgb(210, 74, 46, 34)))
+                    {
+                        g.FillRectangle(chew, 7, 10 + bob, 2, 1);
+                    }
+                }
+            }
+
+            // 面朝左时整体水平翻转，让手中食物落在靠近食物的那一侧。
+            if (direction == 3) canvas.RotateFlip(RotateFlipType.RotateNoneFlipX);
+            Cache[key] = canvas;
+            return canvas;
         }
 
         // 食物素材所在的嵌入资源名（无对应素材返回 null）。

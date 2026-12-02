@@ -8,6 +8,23 @@ if not exist "%CSC%" (
 )
 
 echo Compiling StardewPet.exe ...
+
+rem Regenerate + validate the PCM voice clips when Python is available.
+rem The checked-in assets\sing\pcm\*.wav are used as-is otherwise.
+where python >nul 2>&1
+if not errorlevel 1 (
+  rem Guard against the Windows Store python stub, which cannot run scripts.
+  python -c "import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)" >nul 2>&1
+  if not errorlevel 1 (
+    echo Regenerating PCM voice clips ...
+    python tools\decode_sing.py
+    if errorlevel 1 (
+      echo [Error] Voice clip decode failed!
+      exit /b 1
+    )
+  )
+)
+
 "%CSC%" /nologo /target:winexe /optimize+ /out:StardewPet.exe ^
   /win32icon:assets\food\Starfruit.ico ^
   /reference:System.dll ^
@@ -45,6 +62,20 @@ echo Compiling StardewPet.exe ...
   /resource:assets\food\Giant_Powdermelon.png,Giant_Powdermelon.png ^
   /resource:assets\food\Giant_Pumpkin.png,Giant_Pumpkin.png ^
   /resource:assets\food\Giant_Qi_Fruit.png,Giant_Qi_Fruit.png ^
+  /resource:assets\sing\pcm\cluck_0.wav,sing_cluck_0.wav ^
+  /resource:assets\sing\pcm\cluck_1.wav,sing_cluck_1.wav ^
+  /resource:assets\sing\pcm\cluck_2.wav,sing_cluck_2.wav ^
+  /resource:assets\sing\pcm\duck.wav,sing_duck.wav ^
+  /resource:assets\sing\pcm\goat_0.wav,sing_goat_0.wav ^
+  /resource:assets\sing\pcm\goat_1.wav,sing_goat_1.wav ^
+  /resource:assets\sing\pcm\cow_0.wav,sing_cow_0.wav ^
+  /resource:assets\sing\pcm\cow_1.wav,sing_cow_1.wav ^
+  /resource:assets\sing\pcm\cow_2.wav,sing_cow_2.wav ^
+  /resource:assets\sing\pcm\cat_0.wav,sing_cat_0.wav ^
+  /resource:assets\sing\pcm\cat_1.wav,sing_cat_1.wav ^
+  /resource:assets\sing\pcm\dog_bark.wav,sing_dog_bark.wav ^
+  /resource:assets\sing\pcm\dog_pant.wav,sing_dog_pant.wav ^
+  /resource:assets\sing\pcm\human_eat.wav,sing_human_eat.wav ^
   src\*.cs
 
 if errorlevel 1 (

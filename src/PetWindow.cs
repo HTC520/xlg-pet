@@ -99,13 +99,31 @@ namespace StardewDesktopPet
         private Point _foodTargetCenter;
         private EmoteType _pendingFoodType = EmoteType.Hay;
         private int _feedApproachTimeout;
+        // L 形靠近时当前 tick 的实际位移，朝向必须跟着它走，不能用残留的漫步方向。
+        private float _feedMoveX;
+        private float _feedMoveY;
+        // 追食物时锁定的阶段：0=先走 X 轴 / 1=先走 Y 轴。旧实现每 tick 重算
+        // 「哪个轴更远」，两轴距离接近时会在 X/Y 之间反复横跳，方向帧每帧翻转 → 走路闪烁。
+        private int _feedAxis;
+        private float _feedBeakX;   // 嘴部偏移在进场时固定，避免接近目标时符号来回翻转
+        private int _feedFacing;    // 本阶段稳定朝向，只在阶段切换时更新一次
+        private bool _foodOnDesk;
+        private bool _placedFoodActive;
+        private bool _feedPreviewActive;
+        private Point _previewFoodCenter;
 
-        // 巨型作物多口进食：一口一口慢慢吃，普通食物保持一口。
+        // 进食阶段机：一口 = 动物 4 帧啄食 800ms / 人物四段分镜 1600ms。
         private int _biteTotal;
         private int _bitesRemaining;
+        private int _biteIndex;
+        private int _eatTicksInBite;
+        private bool _eatSequenceActive;
         private int _bitePointsPerBite;
         private int _bitePointsLast;
-        private int _biteTickCounter;
+
+        private const int AnimalBiteTicks = 16; // 20FPS 下 4 帧 × 200ms
+        private const int HumanBiteTicks = 32;  // 取出/举到嘴边/咀嚼/咽下 共 1600ms
+        private const float FeedTolerance = 4f; // 参考项目的紧公差
 
         private const int CanvasPadX = 24;
         private const int CanvasPadTop = 44;
@@ -141,6 +159,7 @@ namespace StardewDesktopPet
             Config = PetConfig.Load();
             Stats = InputStats.Load();
             RetroAudio.Enabled = Config.SoundEnabled;
+            PetVoice.Enabled = Config.AnimalVoiceEnabled;
 
             _inputMonitor = new InputMonitor();
             _inputMonitor.Install();
@@ -154,8 +173,12 @@ namespace StardewDesktopPet
             _keyBubble.Compact = true;
             _foodOverlay = new FoodOverlayForm();
             _foodOverlay.FoodPlaced += OnFoodPlaced;
+            _foodOverlay.PreviewMoved += OnFoodPreviewMoved;
+            _foodOverlay.FoodDismissed += () => { _placedFoodActive = false; };
             _foodOverlay.PlacementCancelled += () =>
             {
+                AbortEating();
+                _placedFoodActive = false;
                 ShowSpeech("取消放置食物啦~", 1800);
             };
 
@@ -276,6 +299,11 @@ namespace StardewDesktopPet
                 bool placing = _foodOverlay.IsPlacing;
                 WindowZOrder.Apply(_foodOverlay.Handle, placing || topMost,
                     placing ? IntPtr.Zero : behind);
+                // 参考项目：进食期间食物留在桌面，但宠物本体必须盖在食物之上。
+                if (_foodOverlay.IsPlaced && !placing && IsHandleCreated)
+                {
+                    WindowZOrder.PlaceAbove(Handle, _foodOverlay.Handle);
+                }
             }
 
             ApplyZOrderTo(_statusCard, topMost, behind);
@@ -359,6 +387,45 @@ namespace StardewDesktopPet
             return dx < 0 ? 3 : 1;
         }
 
+        // 参考项目的轴对齐导航：进场时先选一个主轴，走完（进入 4px 紧公差）才切到另一轴，
+        // 整个过程中轴只切换一次。纯函数便于 --self-test 覆盖。
+        // axis / nextAxis: 0=先走 X，1=先走 Y。返回 false 表示两轴都已到达。
+        public static bool ResolveFeedStep(float dx, float dy, float speed, float tolerance,
+            int axis, out int nextAxis, out float vx, out float vy)
+        {
+            vx = 0f;
+            vy = 0f;
+            nextAxis = axis;
+            bool xDone = Math.Abs(dx) <= tolerance;
+            bool yDone = Math.Abs(dy) <= tolerance;
+            if (xDone && yDone) return false;
+
+            if (axis == 0)
+            {
+                if (!xDone)
+                {
+                    vx = (dx > 0 ? 1f : -1f) * Math.Min(speed, Math.Abs(dx));
+                    if (Math.Abs(dx) - Math.Abs(vx) <= tolerance) nextAxis = yDone ? 0 : 1;
+                    return true;
+                }
+                nextAxis = 1; // X 阶段结束，只切换这一次
+                if (yDone) return false;
+                vy = (dy > 0 ? 1f : -1f) * Math.Min(speed, Math.Abs(dy));
+                return true;
+            }
+
+            if (!yDone)
+            {
+                vy = (dy > 0 ? 1f : -1f) * Math.Min(speed, Math.Abs(dy));
+                if (Math.Abs(dy) - Math.Abs(vy) <= tolerance) nextAxis = xDone ? 1 : 0;
+                return true;
+            }
+            nextAxis = 0;
+            if (xDone) return false;
+            vx = (dx > 0 ? 1f : -1f) * Math.Min(speed, Math.Abs(dx));
+            return true;
+        }
+
         private int GetFacingDirection()
         {
             float dx;
@@ -366,11 +433,12 @@ namespace StardewDesktopPet
             switch (_state)
             {
                 case AIState.FeedApproach:
-                    // 追食物必须按“到食物的实际位移”选帧；_walkDirX/_walkDirY 是上一次
-                    // 自由漫步的残留值，FeedApproach 从不更新，沿用会导致倒着走。
-                    Point center = GetPetCenter();
-                    dx = _foodTargetCenter.X - center.X;
-                    dy = _foodTargetCenter.Y - center.Y;
+                    // 朝向在整个 X / Y 阶段内固定，只在阶段切换时变一次，绝不每 tick 翻转。
+                    return _feedFacing;
+                case AIState.Eat:
+                    // 进食时面朝桌面食物；直接投喂则保持原来的朝向。
+                    dx = _foodOnDesk ? (_foodTargetCenter.X - GetPetCenter().X) : 0f;
+                    dy = 0f;
                     break;
                 case AIState.Flee:
                     dx = _fleeDirX;
@@ -453,7 +521,7 @@ namespace StardewDesktopPet
 
         private void TriggerLongPressFlee()
         {
-            _bitesRemaining = 0;
+            AbortEating();
             if (Config.Pet == PetType.Furnace)
             {
                 ShowSpeech("炉子是很沉的，搬不动啦~ 试试右边的烧烦恼功能吧！", 2800);
@@ -539,28 +607,57 @@ namespace StardewDesktopPet
                 return;
             }
 
+            // 进食阶段由 ProcessBites() 的分镜计时器独占，物理和自动状态切换全部暂停。
+            if (_state == AIState.Eat)
+            {
+                return;
+            }
+
             if (_state == AIState.FeedApproach)
             {
                 _feedApproachTimeout--;
                 Point petCenter = GetPetCenter();
-                float dx = _foodTargetCenter.X - petCenter.X;
-                float dy = _foodTargetCenter.Y - petCenter.Y;
-                float dist = (float)Math.Sqrt(dx * dx + dy * dy);
+                float rawDx = _foodTargetCenter.X - petCenter.X;
+                float rawDy = _foodTargetCenter.Y - petCenter.Y;
+                // 嘴部偏移在进场时就锁定：若每 tick 按 rawDx 的符号重算，
+                // 接近食物时 dx 会在正负之间反复翻转，宠物会左右横跳。
+                float dx = rawDx - _feedBeakX;
+                float dy = rawDy - GetSpriteHeight() * 0.16f;
                 float approachSpeed = Config.MoveSpeed * 1.35f;
 
-                if (dist <= Math.Max(10f, approachSpeed + 4f) || _feedApproachTimeout <= 0)
+                float vx, vy;
+                int nextAxis;
+                bool moving = ResolveFeedStep(dx, dy, approachSpeed, FeedTolerance,
+                    _feedAxis, out nextAxis, out vx, out vy);
+                if (moving)
                 {
-                    _foodOverlay.ClearFood();
+                    // 被工作区边缘夹住时不要再空转：直接当作已到位。
+                    float newX = Clamp(_posX + vx, minX, maxX);
+                    float newY = Clamp(_posY + vy, minY, maxY);
+                    if (Math.Abs(newX - _posX) < 0.01f && Math.Abs(newY - _posY) < 0.01f)
+                    {
+                        moving = false;
+                    }
+                }
+                if (!moving || _feedApproachTimeout <= 0)
+                {
+                    _feedMoveX = 0f;
+                    _feedMoveY = 0f;
+                    _feedPreviewActive = false;
+                    // 参考项目关键差异：到位后食物保持显示，宠物对着食物吃。
                     CompleteFoodEat();
                     return;
                 }
 
-                float vx = (dx / dist) * approachSpeed;
-                float vy = (dy / dist) * approachSpeed;
+                // 先记录本 tick 的真实位移，RenderFrame 再据此选方向帧（不倒着走）。
+                // 阶段方向稳定：同一阶段内 vx/vy 符号不变，只有 X→Y 切换时会变一次。
+                _feedAxis = nextAxis;
+                _feedFacing = ResolveFacingDirection(vx, vy, Config.FreeRoam, _facingLeft);
+                _feedMoveX = vx;
+                _feedMoveY = vy;
                 _posX = Clamp(_posX + vx, minX, maxX);
                 _posY = Clamp(_posY + vy, minY, maxY);
-                // 直接按到食物的位移更新朝向，避免沿用上一次漫步的 _facingLeft。
-                if (Math.Abs(dx) > 0.0001f) _facingLeft = dx < 0;
+                if (Math.Abs(vx) > 0.0001f) _facingLeft = vx < 0;
                 return;
             }
 
@@ -694,7 +791,7 @@ namespace StardewDesktopPet
                 SpawnParticle(EmoteType.Zzz);
             }
 
-            if (_stateTicksRemaining <= 0 && !(_state == AIState.Eat && _bitesRemaining > 0))
+            if (_stateTicksRemaining <= 0)
             {
                 if (_state == AIState.Eat)
                 {
@@ -724,7 +821,7 @@ namespace StardewDesktopPet
 
         private void ApplyAction(PetAction action, bool manual)
         {
-            _bitesRemaining = 0; // 手动动作会打断未吃完的食物
+            AbortEating(); // 手动动作会打断未吃完的食物
             // 熔炉是安静的固定伙伴，只让炉火跳动。
             if (Config.Pet == PetType.Furnace)
             {
@@ -771,12 +868,10 @@ namespace StardewDesktopPet
                 _state = AIState.Happy;
                 SpawnParticle(EmoteType.Music);
             }
-            else if (action == PetAction.Eat)
-            {
-                _state = AIState.Eat;
-            }
             else
             {
+                // 「吃东西」菜单动作也走这里：只是普通 2 帧咀嚼，由常规状态计时器驱动。
+                // 真正带食物、逐口结算的分镜只在投喂时启动（AIState.Eat + 阶段机）。
                 _state = AIState.Action;
             }
 
@@ -785,7 +880,7 @@ namespace StardewDesktopPet
                 ShowSpeech(PetActions.GetSpeech(Config.Pet, action), 2800);
                 if (action == PetAction.Dance || action == PetAction.Happy) SpawnParticle(EmoteType.Music);
                 if (action == PetAction.Sleep) SpawnParticle(EmoteType.Zzz);
-                RetroAudio.PlayChirp();
+                PlayInteractionSound();
                 if (_statusCard != null && _statusCard.Visible) _statusCard.RefreshCard();
             }
         }
@@ -893,7 +988,29 @@ namespace StardewDesktopPet
                 : ((_state == AIState.Walk || _state == AIState.FeedApproach || _state == AIState.Drag || _state == AIState.Happy || _state == AIState.Eat) ? 5 : 10);
             int frameIdx = _state == AIState.Action ? _actionFrame
                 : (_state == AIState.KeyboardDance ? _danceBeatFrame : ((_animCounter / speedDiv) & 1));
-            Bitmap sprite = PixelSprites.GetPetFrame(Config.Pet, anim, frameIdx, GetFacingDirection());
+            int eatDir = GetFacingDirection();
+            Bitmap sprite;
+            bool humanEatAction = _state == AIState.Action && _forcedAction == PetAction.Eat;
+            if (PixelSprites.IsHuman(Config.Pet) && (_state == AIState.Eat || humanEatAction))
+            {
+                // 人物四段分镜：取出 → 举到嘴边 → 咀嚼 → 咽下。
+                // 菜单里的「吃东西」动作也复用同一合成帧，避免出现举起空杯 / 相机却没有食物。
+                int t = humanEatAction ? 8 : _eatTicksInBite;
+                int phase = t < 6 ? 0 : (t < 12 ? 1 : (t < 28 ? 2 : 3));
+                sprite = PixelSprites.GetHumanEatFrame(Config.Pet, _pendingFoodType, phase,
+                    humanEatAction ? _actionFrame : (t / 4) & 1,
+                    eatDir, humanEatAction ? 0 : _biteIndex,
+                    humanEatAction ? 1 : _biteTotal);
+            }
+            else if (_state == AIState.Eat)
+            {
+                // 动物：4 帧啄食各 200ms，播完一轮即止（20FPS 下每 4 tick 一帧）。
+                sprite = PixelSprites.GetPetEatFrame(Config.Pet, (_eatTicksInBite / 4) & 3, eatDir);
+            }
+            else
+            {
+                sprite = PixelSprites.GetPetFrame(Config.Pet, anim, frameIdx, eatDir);
+            }
 
             using (Bitmap canvas = new Bitmap(w, h, PixelFormat.Format32bppArgb))
             using (Graphics g = Graphics.FromImage(canvas))
@@ -981,6 +1098,29 @@ namespace StardewDesktopPet
             _bubble.ShowMessage(text, GetSpeechAnchor(), durationMs);
         }
 
+        // 两个音效开关彼此独立：关掉「复古交互音效」不应该把真实角色叫声也静音。
+        // 真实叫声优先，没有对应素材或音频设备异常时才回退复古程序音。
+        private void PlayInteractionSound()
+        {
+            PetVoice.Enabled = Config.AnimalVoiceEnabled;
+            if (Config.AnimalVoiceEnabled && PetVoice.Play(Config.Pet, false)) return;
+            if (Config.SoundEnabled) RetroAudio.PlayChirp();
+        }
+
+        private void PlayEatSound()
+        {
+            PetVoice.Enabled = Config.AnimalVoiceEnabled;
+            if (Config.AnimalVoiceEnabled && PetVoice.Play(Config.Pet, true)) return;
+            if (Config.SoundEnabled) RetroAudio.PlayEat();
+        }
+
+        public void SetAnimalVoiceEnabled(bool enabled)
+        {
+            Config.AnimalVoiceEnabled = enabled;
+            PetVoice.Enabled = enabled;
+            Config.Save();
+        }
+
         public void TriggerPetting()
         {
             if (!Visible) ToggleVisibility();
@@ -989,13 +1129,14 @@ namespace StardewDesktopPet
             Config.FriendshipPoints += 5;
             Config.Save();
             SpawnParticle(EmoteType.Heart);
-            RetroAudio.PlayChirp();
+            PlayInteractionSound();
             ShowSpeech(StardewData.GetRandomQuote(Config.Pet), 3400);
         }
 
         public void StartFoodPlacement(EmoteType food)
         {
             if (!Visible) ToggleVisibility();
+            AbortEating();
 
             Screen scr = Screen.FromPoint(GetPetCenter());
             int halfW = GetSpriteWidth() / 2 + 6;
@@ -1006,96 +1147,201 @@ namespace StardewDesktopPet
                 Math.Max(20, scr.WorkingArea.Width - halfW * 2),
                 Math.Max(20, scr.WorkingArea.Height - halfH * 2));
 
+            _pendingFoodType = food;
+            _feedPreviewActive = true;
             ShowSpeech("在桌面上左键点击放置食物，右键取消~", 2800);
             _foodOverlay.BeginPlacement(food, Config.Scale, validBounds);
         }
 
+        // 参考项目：放置预览跟着光标走时，宠物先转头看向食物，并轻轻挪一小步。
+        private void OnFoodPreviewMoved(Point center)
+        {
+            if (!_feedPreviewActive) return;
+            _previewFoodCenter = center;
+            float dx = center.X - GetPetCenter().X;
+            // 预览跟随光标时用较宽的死区，光标在宠物身上左右晃动不会让朝向来回翻。
+            if (Math.Abs(dx) > 24f) _facingLeft = dx < 0;
+
+            if (_state == AIState.Idle && Math.Abs(dx) > 40f)
+            {
+                Screen scr = Screen.FromPoint(GetPetCenter());
+                float step = Math.Max(-1.2f, Math.Min(1.2f, dx * 0.02f));
+                _posX = Clamp(_posX + step,
+                    scr.WorkingArea.Left - CanvasPadX + 6,
+                    scr.WorkingArea.Right - GetWindowWidth() + CanvasPadX - 6);
+            }
+        }
+
         private void OnFoodPlaced(Point center, EmoteType food)
         {
+            // 先结束"预览"状态再复位，避免 AbortEating 把刚放下的食物一起清掉。
+            _feedPreviewActive = false;
+            AbortEating();
             _foodTargetCenter = center;
             _pendingFoodType = food;
+            _placedFoodActive = true;
+            _feedPreviewActive = false;
             _state = AIState.FeedApproach;
-            _feedApproachTimeout = 200; // max 10 seconds safety guard
+            // L 形走位每 tick 只走一个轴，所需 tick ≈ 曼哈顿距离 / 速度；超时按距离给，
+            // 固定 10 秒会让大屏上的远距离食物还没走到就开始「对着空气吃」。
+            Point start = GetPetCenter();
+            float rawDx = center.X - start.X;
+            float rawDy = center.Y - start.Y;
+            float manhattan = Math.Abs(rawDx) + Math.Abs(rawDy);
+            float speed = Math.Max(1f, Config.MoveSpeed * 1.35f);
+            _feedApproachTimeout = Math.Min(900, Math.Max(200, (int)Math.Ceiling(manhattan / speed) + 60));
+
+            // 一次锁定：主轴、嘴部偏移、起始朝向。追食物全程不再逐 tick 重选轴，
+            // 否则两轴距离接近时方向帧会每 tick 在左右/上下之间翻转 → 走路来回闪。
+            _feedBeakX = (rawDx >= 0 ? 1f : -1f) * GetSpriteWidth() * 0.16f;
+            float dx = rawDx - _feedBeakX;
+            float dy = rawDy - GetSpriteHeight() * 0.16f;
+            _feedAxis = Math.Abs(dx) >= Math.Abs(dy) ? 0 : 1;
+            _feedFacing = ResolveFacingDirection(_feedAxis == 0 ? dx : 0f,
+                _feedAxis == 1 ? dy : 0f, Config.FreeRoam, _facingLeft);
+            _feedMoveX = 0f;
+            _feedMoveY = 0f;
+            ApplyZOrderToAll(); // 宠物本体必须盖在桌面食物之上
             ShowSpeech("发现好吃的了！冲鸭~ 🏃", 2200);
         }
 
+        // 到达食物后不再 ClearFood()：食物留在桌面，宠物对着它吃。
         private void CompleteFoodEat()
         {
-            BeginEating(_pendingFoodType, 24);
+            BeginEating(_pendingFoodType, _placedFoodActive && _foodOverlay.IsPlaced);
         }
 
         public void FeedPet(EmoteType food)
         {
             if (!Visible) ToggleVisibility();
-            BeginEating(food, 28);
+            AbortEating();
+            BeginEating(food, false);
         }
 
-        // 开始进食：普通食物一口完成；巨型作物分多口，每口单独结算好感度并说话。
-        private void BeginEating(EmoteType food, int eatTicks)
+        private int GetBiteDurationTicks()
         {
-            _pendingFoodType = food;
-            _state = AIState.Eat;
-            _bitesRemaining = StardewData.GetBiteCount(food);
-            _biteTotal = _bitesRemaining;
-            _biteTickCounter = 0; // 下一 tick 立即吃第一口
-
-            int totalPoints = StardewData.GetFoodPoints(Config.Pet, food);
-            if (_biteTotal > 1)
-            {
-                _bitePointsPerBite = totalPoints / _biteTotal;
-                _bitePointsLast = totalPoints - _bitePointsPerBite * (_biteTotal - 1);
-                _stateTicksRemaining = eatTicks + _biteTotal * 16;
-                ShowSpeech("哇！好巨大的食物，我分 " + _biteTotal + " 口慢慢吃~", 3000);
-            }
-            else
-            {
-                _bitePointsPerBite = totalPoints;
-                _bitePointsLast = totalPoints;
-                _stateTicksRemaining = eatTicks;
-                // 普通食物走原有即时反馈，ProcessBites 会在下一 tick 完成结算。
-            }
+            return PixelSprites.IsHuman(Config.Pet) ? HumanBiteTicks : AnimalBiteTicks;
         }
 
-        // 巨型作物每一口的咀嚼间隔（tick），20 FPS 下约 0.75 秒一口。
-        private const int BiteIntervalTicks = 15;
-
-        private void ProcessBites()
+        // 开始一次进食分镜。fromDesk=true 时桌面食物全程保留并逐口缩小。
+        private void BeginEating(EmoteType food, bool fromDesk)
         {
-            if (_state != AIState.Eat || _bitesRemaining <= 0) return;
-
-            if (_biteTickCounter > 0)
+            // 熔炉不吃东西：投入食物 → 炉火跳动 → 化作一缕烟，食物按残骸流程淡出。
+            if (Config.Pet == PetType.Furnace)
             {
-                _biteTickCounter--;
+                RetroAudio.PlayEat();
+                SpawnParticle(EmoteType.Sparkle);
+                SpawnParticle(EmoteType.Smile);
+                ShowSpeech("丢进炉子里啦…噼啪！化作一缕烟~ 🔥", 3200);
+                if (fromDesk) _foodOverlay.BeginDismiss();
+                _foodOnDesk = false;
+                _state = AIState.Happy;
+                _stateTicksRemaining = 26;
                 return;
             }
 
-            int bite = _biteTotal - _bitesRemaining + 1;
-            int pts = (_bitesRemaining == 1) ? _bitePointsLast : _bitePointsPerBite;
+            _pendingFoodType = food;
+            _foodOnDesk = fromDesk;
+            _state = AIState.Eat;
+            _eatSequenceActive = true;
+            _biteTotal = StardewData.GetBiteCount(food);
+            _bitesRemaining = _biteTotal;
+            _biteIndex = 0;
+            _eatTicksInBite = 0;
+            _stateTicksRemaining = _biteTotal * GetBiteDurationTicks() + 26;
+
+            int totalPoints = StardewData.GetFoodPoints(Config.Pet, food);
+            _bitePointsPerBite = totalPoints / _biteTotal;
+            _bitePointsLast = totalPoints - _bitePointsPerBite * (_biteTotal - 1);
+
+            if (_biteTotal > 1)
+            {
+                ShowSpeech("哇！好大的食物，我分 " + _biteTotal + " 口慢慢吃~", 3000);
+            }
+            // 统一层级：进食期间食物可见，但宠物盖在它上面。
+            ApplyZOrderToAll();
+        }
+
+        // 一口 = 动物 4 帧啄食（800ms）/ 人物四段分镜（1600ms）。
+        // 每口结束结算好感度、说一句台词、让桌面食物缩一档。
+        private void ProcessBites()
+        {
+            if (!_eatSequenceActive || _state != AIState.Eat) return;
+
+            int duration = GetBiteDurationTicks();
+            _eatTicksInBite++;
+            if (_stateTicksRemaining > 0) _stateTicksRemaining--;
+            if (_eatTicksInBite < duration) return;
+
+            _eatTicksInBite = 0;
+            int bite = _biteIndex + 1;
+            int pts = (bite >= _biteTotal) ? _bitePointsLast : _bitePointsPerBite;
             Config.FriendshipPoints += pts;
             Config.Save();
 
-            SpawnParticle(_pendingFoodType);
-            RetroAudio.PlayEat();
+            // 人物用「手中食物」表现，不再额外飘一个食物表情，避免重复。
+            if (!PixelSprites.IsHuman(Config.Pet)) SpawnParticle(_pendingFoodType);
+            PlayEatSound();
+            ShowSpeech(StardewData.GetBiteReaction(Config.Pet, _pendingFoodType, bite, _biteTotal),
+                _biteTotal > 1 ? 2600 : 4000);
 
-            if (_bitesRemaining > 1)
+            if (_foodOnDesk && _foodOverlay != null && _foodOverlay.IsPlaced)
             {
-                _bitesRemaining--;
-                _biteTickCounter = BiteIntervalTicks;
-                _stateTicksRemaining = Math.Max(_stateTicksRemaining, _bitesRemaining * BiteIntervalTicks + 8);
-                ShowSpeech(StardewData.GetBiteReaction(Config.Pet, _pendingFoodType, bite, _biteTotal), 2400);
-            }
-            else
-            {
-                _bitesRemaining = 0;
-                SpawnParticle(EmoteType.Smile);
-                SpawnParticle(EmoteType.Heart);
-                _stateTicksRemaining = 24;
-                ShowSpeech(StardewData.GetBiteReaction(Config.Pet, _pendingFoodType, bite, _biteTotal), 4000);
+                _foodOverlay.SetFoodProgress(bite, _biteTotal);
             }
 
             if (_statusCard != null && _statusCard.Visible)
             {
                 _statusCard.RefreshCard();
+            }
+
+            _biteIndex++;
+            _bitesRemaining = _biteTotal - _biteIndex;
+            if (_bitesRemaining > 0) return;
+
+            SpawnParticle(EmoteType.Smile);
+            SpawnParticle(EmoteType.Heart);
+            FinishEating();
+        }
+
+        // 参考项目收尾顺序：先恢复 AI 状态，再播「食物→残骸 300ms→消失」，笑脸并行。
+        private void FinishEating()
+        {
+            _eatSequenceActive = false;
+            _bitesRemaining = 0;
+            _eatTicksInBite = 0;
+            _state = AIState.Happy;
+            _stateTicksRemaining = 26;
+
+            if (_foodOnDesk && _foodOverlay != null && _foodOverlay.IsPlaced)
+            {
+                _foodOverlay.BeginDismiss();
+            }
+            _foodOnDesk = false;
+        }
+
+        // 拖拽、切换角色、手动动作、取消放置等都会打断进食；必须把阶段机与桌面食物一起复位，
+        // 否则 AIState.Eat 会让物理循环直接 return，宠物会永久卡住。
+        private void AbortEating()
+        {
+            bool interrupted = _eatSequenceActive || _feedPreviewActive ||
+                _state == AIState.Eat || _state == AIState.FeedApproach;
+            _eatSequenceActive = false;
+            _bitesRemaining = 0;
+            _biteIndex = 0;
+            _eatTicksInBite = 0;
+            _foodOnDesk = false;
+            _feedPreviewActive = false;
+            _feedMoveX = 0f;
+            _feedMoveY = 0f;
+
+            if (!interrupted) return;
+            if (_foodOverlay != null && _foodOverlay.IsPlaced) _foodOverlay.ClearFood();
+            _placedFoodActive = false;
+            if (_state == AIState.Eat || _state == AIState.FeedApproach)
+            {
+                _state = AIState.Idle;
+                _stateTicksRemaining = 40;
             }
         }
 
@@ -1109,7 +1355,7 @@ namespace StardewDesktopPet
 
         public void SwitchPet(PetType pet)
         {
-            _bitesRemaining = 0;
+            AbortEating();
             Config.Pet = pet;
             Config.Save();
             UpdateTrayIcon();
@@ -1130,7 +1376,7 @@ namespace StardewDesktopPet
                 ShowSpeech("切换成 " + PixelSprites.GetPetDisplayName(pet) + " 啦！", 3000);
             }
             SpawnParticle(EmoteType.Sparkle);
-            RetroAudio.PlayChirp();
+            PlayInteractionSound();
             if (_statusCard != null && _statusCard.Visible)
             {
                 _statusCard.RefreshCard();
@@ -1210,7 +1456,9 @@ namespace StardewDesktopPet
             {
                 _bubble.Hide();
                 _keyBubble.Hide();
+                AbortEating();
                 _foodOverlay.ClearFood();
+                _placedFoodActive = false;
                 Hide();
             }
             else
@@ -1334,7 +1582,7 @@ namespace StardewDesktopPet
                 _didDrag = true;
                 _state = AIState.Drag;
                 _velY = 0;
-                _bitesRemaining = 0;
+                AbortEating();
             }
 
             if (_didDrag)
@@ -1397,6 +1645,7 @@ namespace StardewDesktopPet
         private ToolStripMenuItem _miAutoWalk;
         private ToolStripMenuItem _miFreeRoam;
         private ToolStripMenuItem _miSound;
+        private ToolStripMenuItem _miVoice;
         private ToolStripMenuItem _miKeyboardDance;
         private ToolStripMenuItem _miToggleVisible;
         private ToolStripMenuItem _actionMenu;
@@ -1520,6 +1769,24 @@ namespace StardewDesktopPet
             });
             menu.Items.Add(_miSound);
 
+            _miVoice = new ToolStripMenuItem("🐾 真实角色叫声", null,
+                (s, e) => SetAnimalVoiceEnabled(!Config.AnimalVoiceEnabled));
+            menu.Items.Add(_miVoice);
+
+            ToolStripMenuItem miVoiceTest = new ToolStripMenuItem("▶ 试听当前伙伴叫声", null, (s, e) =>
+            {
+                // 试听是临时动作：不改配置、不强行打开复古音开关，播完立刻恢复原状态。
+                PetVoice.Enabled = true;
+                bool ok = PetVoice.TestPlay(Config.Pet);
+                PetVoice.Enabled = Config.AnimalVoiceEnabled;
+                if (!ok)
+                {
+                    if (Config.SoundEnabled) RetroAudio.PlayChirp();
+                    ShowSpeech("这个伙伴还没有专属叫声，先听个复古音吧~", 2400);
+                }
+            });
+            menu.Items.Add(miVoiceTest);
+
             ToolStripMenuItem breakMenu = new ToolStripMenuItem("⏰ 休息喝水提醒");
             foreach (int mins in new[] { 0, 25, 45, 60 })
             {
@@ -1557,6 +1824,7 @@ namespace StardewDesktopPet
             _miFreeRoam.Checked = Config.FreeRoam;
             _miAutoWalk.Checked = Config.AutoWalk;
             _miSound.Checked = Config.SoundEnabled;
+            _miVoice.Checked = Config.AnimalVoiceEnabled;
             _miKeyboardDance.Checked = Config.KeyboardDanceEnabled;
 
             foreach (var kv in _petMenuItems) kv.Value.Checked = (kv.Key == Config.Pet);
