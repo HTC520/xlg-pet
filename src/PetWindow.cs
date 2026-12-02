@@ -984,10 +984,15 @@ namespace StardewDesktopPet
                     break;
             }
 
-            int speedDiv = (_state == AIState.Flee) ? 3
-                : ((_state == AIState.Walk || _state == AIState.FeedApproach || _state == AIState.Drag || _state == AIState.Happy || _state == AIState.Eat) ? 5 : 10);
+            // 原生素材每个方向有 4 帧迈步循环：走路/追食物/逃跑用完整 4 帧，
+            // 其余动作仍是 2 帧。缩短到 3 tick/帧，4 帧一轮约 600ms，节奏接近原来。
+            bool walking = _state == AIState.Walk || _state == AIState.FeedApproach ||
+                           _state == AIState.Flee;
+            int speedDiv = walking ? 3
+                : ((_state == AIState.Drag || _state == AIState.Happy || _state == AIState.Eat) ? 5 : 10);
+            int frameMask = walking ? 3 : 1;
             int frameIdx = _state == AIState.Action ? _actionFrame
-                : (_state == AIState.KeyboardDance ? _danceBeatFrame : ((_animCounter / speedDiv) & 1));
+                : (_state == AIState.KeyboardDance ? _danceBeatFrame : ((_animCounter / speedDiv) & frameMask));
             int eatDir = GetFacingDirection();
             Bitmap sprite;
             bool humanEatAction = _state == AIState.Action && _forcedAction == PetAction.Eat;

@@ -282,6 +282,70 @@ namespace StardewDesktopPet
             return true;
         }
 
+        /// <summary>
+        /// 走路姿势回归检查：大型农场动物水平行走必须取「侧面」行，
+        /// 朝左要有镜像，且每方向必须用满 4 帧迈步循环。
+        /// 旧实现把「右」映射到正面大脸站姿行，并把动画压成 2 帧。
+        /// </summary>
+        private static bool ValidateWalkAnimation()
+        {
+            if (PixelSprites.BigAnimalRow(0) != 0 || PixelSprites.BigAnimalRow(1) != 1 ||
+                PixelSprites.BigAnimalRow(2) != 2 || PixelSprites.BigAnimalRow(3) != 1)
+            {
+                return false;
+            }
+
+            PetType[] big = { PetType.Goat, PetType.Sheep, PetType.WhiteCow, PetType.Ostrich };
+            foreach (PetType pt in big)
+            {
+                if (!PixelSprites.NeedsLeftMirror(pt, 3) ||
+                    PixelSprites.NeedsLeftMirror(pt, 1) ||
+                    PixelSprites.GetWalkFrameCount(pt) != 4)
+                {
+                    return false;
+                }
+                Bitmap right = PixelSprites.GetPetFrame(pt, PetAnim.Walk, 0, 1);
+                Bitmap left = PixelSprites.GetPetFrame(pt, PetAnim.Walk, 0, 3);
+                Bitmap front = PixelSprites.GetPetFrame(pt, PetAnim.Walk, 0, 0);
+                if (!FramesDiffer(right, front) || !FramesDiffer(left, front) ||
+                    !FramesDiffer(right, left))
+                {
+                    Console.Error.WriteLine("Big animal walk frame regression: " + pt);
+                    return false;
+                }
+            }
+
+            foreach (PetType pt in Enum.GetValues(typeof(PetType)))
+            {
+                if (!PixelSprites.HasDirectionalSprites(pt) || pt == PetType.Furnace) continue;
+                if (PixelSprites.GetWalkFrameCount(pt) != 4)
+                {
+                    Console.Error.WriteLine("Walk frame count regression: " + pt);
+                    return false;
+                }
+                int distinct = 0;
+                for (int f = 0; f < 4; f++)
+                {
+                    bool duplicate = false;
+                    for (int g = 0; g < f; g++)
+                    {
+                        if (!FramesDiffer(PixelSprites.GetPetFrame(pt, PetAnim.Walk, f, 1),
+                                          PixelSprites.GetPetFrame(pt, PetAnim.Walk, g, 1)))
+                        {
+                            duplicate = true;
+                        }
+                    }
+                    if (!duplicate) distinct++;
+                }
+                if (distinct < 2)
+                {
+                    Console.Error.WriteLine("Walk cycle is not animated: " + pt);
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static int RunSelfTest()
         {
             foreach (PetType pt in Enum.GetValues(typeof(PetType)))
@@ -448,6 +512,12 @@ namespace StardewDesktopPet
                 return 15;
             }
 
+            if (!ValidateWalkAnimation())
+            {
+                Console.Error.WriteLine("Walk animation validation failed.");
+                return 16;
+            }
+
             int petCount = Enum.GetValues(typeof(PetType)).Length;
             int animCount = Enum.GetValues(typeof(PetAnim)).Length;
             int emoteCount = Enum.GetValues(typeof(EmoteType)).Length;
@@ -457,7 +527,7 @@ namespace StardewDesktopPet
                 if (PixelSprites.IsFoodEmote(em)) foodCount++;
             }
             Console.WriteLine(string.Format(
-                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 14 voice clips + audio pipeline verified.",
+                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline verified.",
                 petCount, animCount, emoteCount, foodCount));
             return 0;
         }

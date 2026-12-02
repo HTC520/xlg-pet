@@ -16,6 +16,7 @@
   - 动作带权重自然过渡：走路 → 发呆 / 趴下 / 舔爪 / 睡觉；人物 → 坐下 / 跳舞 / 拍照·喝茶 / 抬头
   - `🎲 随机来一个动作` 按角色偏好抽取特色动作（猫猫舔爪、艾米丽跳舞、塞巴斯蒂安喝咖啡、潘妮坐着看书、海莉举相机拍照……）
   - 猫狗 / 大型农场动物 / 人物 / 熔炉为 32 高帧，小鸡鸭兔为 16×16 帧，窗口尺寸自动适配；走路按各表实际方向行取帧，绝不倒着走
+  - **走路用满每方向 4 帧迈步循环**（早期统一 `&1` 只播前两帧，宠物会在「站立 ↔ 抬半步」之间抖动，像跛脚）；20FPS 下每 3 tick 换一帧，一轮约 600ms。大型农场动物（山羊 / 绵羊 / 白牛 / 鸵鸟）的 32×32 表实测是「行0 正面朝下、行1 侧面朝右、行2 背面朝上、行3 特殊动作、行4 站立进食」，早期把「右」错指到行2 的**正面大脸站姿**、把「左」错指到行1，导致水平走路时横着平移一张站姿图；现已改为左右都取行1，且因素材无「朝左」行，左向帧在取帧后单独水平镜像
 - **🔥 熔炉 · 烧掉烦恼**：
   - 托盘选择 `🔥 打开熔炉 · 烧掉烦恼` 或直接切换到熔炉角色并双击
   - 木框便签最多 200 字，写下不开心的事，点击"烧掉烦恼"后炉火跳动、灰烬上升
@@ -62,7 +63,7 @@ build.bat
 StardewPet.exe --self-test
 ```
 
-> 自检成功会输出 `SELF_TEST_OK: 18 pets x 12 anims x 2 frames + directional sprites + 23 emotes (13 real foods) + action catalog + window Z-order + eating sequence + 14 voice clips + audio pipeline verified.`
+> 自检成功会输出 `SELF_TEST_OK: 18 pets x 12 anims x 2 frames + directional sprites + 23 emotes (13 real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline verified.`
 
 ## 说明
 

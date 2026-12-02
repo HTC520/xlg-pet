@@ -280,7 +280,7 @@ namespace StardewDesktopPet
                 else if (anim == PetAnim.Walk)
                 {
                     row = DirectionRow(direction);
-                    col = frame & 1;
+                    col = frame & 3;
                 }
                 else
                 {
@@ -306,7 +306,7 @@ namespace StardewDesktopPet
                 else if (anim == PetAnim.Walk)
                 {
                     row = BigAnimalRow(direction);
-                    col = frame & 1;
+                    col = frame & 3;
                 }
                 else
                 {
@@ -347,7 +347,7 @@ namespace StardewDesktopPet
                 else if (anim == PetAnim.Walk)
                 {
                     row = DirectionRow(direction);
-                    col = frame & 1;
+                    col = frame & 3;
                 }
                 else
                 {
@@ -364,7 +364,7 @@ namespace StardewDesktopPet
                 if (anim == PetAnim.Walk)
                 {
                     row = DirectionRow(direction);
-                    col = frame & 1;
+                    col = frame & 3;
                 }
                 else if (anim == PetAnim.Dance)
                 {
@@ -415,7 +415,14 @@ namespace StardewDesktopPet
             }
 
             result = CropFrame(resource, fw, fh, col, row);
-            return result != null;
+            if (result == null) return false;
+            // 大动物表只有「朝右」侧面帧；朝左时翻转这张帧，
+            // 不能用 RenderFrame 的 _facingLeft 镜像（原生素材统一禁用）。
+            if (NeedsLeftMirror(pet, direction))
+            {
+                result.RotateFlip(RotateFlipType.RotateNoneFlipX);
+            }
+            return true;
         }
 
         private static int DirectionRow(int direction)
@@ -426,13 +433,24 @@ namespace StardewDesktopPet
             return 0;
         }
 
-        // 大型农场动物表方向顺序：下0 / 左1 / 右2 / 上3（与其他表的下右左上不同）。
-        private static int BigAnimalRow(int direction)
+        // 大型农场动物（山羊/绵羊/白牛/鸵鸟）32×32 表的实测布局：
+        //   行0 = 正面朝下、行1 = 侧面朝右、行2 = 背面朝上、
+        //   行3 = 特殊动作（混合朝向，不能当走路帧）、行4 = 站立/进食。
+        // 旧映射把「右」指到行2（正面大脸站姿）、「左」指到行1（朝右侧面），
+        // 于是水平走路时宠物一直横着平移一张正面站姿 —— 就是「走路姿势不对」。
+        // 素材没有「侧面朝左」行，朝左时复用行1 再水平镜像（见 NeedsLeftMirror）。
+        public static int BigAnimalRow(int direction)
         {
-            if (direction == 1) return 2; // 右 -> 行2
-            if (direction == 2) return 3; // 上 -> 行3
-            if (direction == 3) return 1; // 左 -> 行1
-            return 0;                     // 下 -> 行0
+            if (direction == 1) return 1; // 右 -> 侧面朝右
+            if (direction == 2) return 2; // 上 -> 背面
+            if (direction == 3) return 1; // 左 -> 侧面帧 + 镜像
+            return 0;                     // 下 -> 正面
+        }
+
+        /// <summary>大型农场动物缺左向帧，需在取帧后水平翻转；其余角色有独立方向行。</summary>
+        public static bool NeedsLeftMirror(PetType pet, int direction)
+        {
+            return IsBigFarmAnimal(pet) && direction == 3;
         }
 
         // 这些角色使用参考仓库的原生精灵图，自带四个方向的帧。
@@ -463,11 +481,20 @@ namespace StardewDesktopPet
             return true;
         }
 
+        /// <summary>原生素材每方向 4 帧迈步循环；程序化像素图只有 2 帧。</summary>
+        public static int GetWalkFrameCount(PetType pet)
+        {
+            return GetAssetName(pet) != null ? 4 : 2;
+        }
+
         public static Bitmap GetPetFrame(PetType pet, PetAnim anim, int frameIndex, int direction = 0)
         {
             if (!SupportsAnim(pet, anim)) anim = FallbackAnim(pet, anim);
 
-            int frame = frameIndex & 1;
+            // 原生素材每个方向是一组 4 帧行走循环（列0~3）。过去统一 &1 只播前两帧，
+            // 于是宠物一直在「站立 -> 抬半步」之间抖动，看不出完整迈步。
+            int frameCount = anim == PetAnim.Walk ? GetWalkFrameCount(pet) : 2;
+            int frame = frameIndex % frameCount;
             string key = string.Format("{0}_{1}_{2}_{3}", pet, anim, frame, direction);
             Bitmap bmp;
             if (Cache.TryGetValue(key, out bmp))
