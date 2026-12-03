@@ -18,7 +18,7 @@ namespace StardewDesktopPet
             ShowInTaskbar = false;
             // 层级由 PetWindow 统一管理（跟随置顶设置 / 全屏游戏让位）。
             TopMost = false;
-            Size = new Size(380, 524);
+            Size = new Size(380, 560);
             BackColor = ColorTranslator.FromHtml("#FCD89D");
             DoubleBuffered = true;
 
@@ -141,6 +141,32 @@ namespace StardewDesktopPet
                 PetVoice.Enabled = cfg.AnimalVoiceEnabled;
                 cfg.Save();
             };
+            y += 30;
+
+            CheckBox cbPeriodicVoice = AddCheck("定时自发声：按间隔用伙伴自己的声音叫一次", cfg.PeriodicVoiceEnabled, 22, y);
+            cbPeriodicVoice.CheckedChanged += (s, e) =>
+            {
+                _ownerPet.SetPeriodicVoiceEnabled(cbPeriodicVoice.Checked);
+            };
+            y += 30;
+
+            // 自发声间隔：预设 15/25/45，也允许在这里直接输入 5~240 的任意分钟数。
+            AddLabel("间隔（分钟，±2 抖动）：", 38, y);
+            NumericUpDown nudPeriodicMinutes = new NumericUpDown
+            {
+                Minimum = 5,
+                Maximum = 240,
+                Value = PetWindow.ClampPeriodicVoiceMinutes(cfg.PeriodicVoiceMinutes),
+                Location = new Point(175, y - 4),
+                Size = new Size(100, 26)
+            };
+            nudPeriodicMinutes.ValueChanged += (s, e) =>
+            {
+                int value = (int)nudPeriodicMinutes.Value;
+                if (cfg.PeriodicVoiceMinutes == value) return;
+                _ownerPet.SetPeriodicVoiceMinutes(value);
+            };
+            Controls.Add(nudPeriodicMinutes);
             y += 34;
 
             // Volume slider：统一作用于真实叫声与复古音。

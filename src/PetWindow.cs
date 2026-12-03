@@ -25,7 +25,8 @@ namespace StardewDesktopPet
 
     public partial class PetWindow : Form
     {
-        private enum AIState
+        // internal 而非 private：自检需要遍历全部状态，证明按键反应不会改动它们。
+        internal enum AIState
         {
             Idle,
             Walk,
@@ -34,7 +35,6 @@ namespace StardewDesktopPet
             Drag,
             Fall,
             Eat,
-            KeyboardDance,
             Flee,
             FeedApproach,
             Action
@@ -45,9 +45,10 @@ namespace StardewDesktopPet
 
         private readonly Timer _tickTimer;
         private readonly Timer _breakTimer;
+        private readonly Timer _periodicVoiceTimer;
         private readonly Timer _zOrderTimer;
         private readonly SpeechBubbleForm _bubble;
-        private readonly SpeechBubbleForm _keyBubble; // 按键气泡：与对白共用同一套木框样式
+        // 按键提示已改为画在主画布上的浮动文字粒子：无木框、上飘、淡出，和睡觉的 Zzz 同一套表现。
         private readonly FoodOverlayForm _foodOverlay;
         private readonly NotifyIcon _trayIcon;
         private readonly Icon _appIcon;
@@ -65,9 +66,6 @@ namespace StardewDesktopPet
         private AIState _state = AIState.Idle;
         private int _stateTicksRemaining = 60;
         private int _animCounter;
-        private int _danceTicksRemaining;
-        private int _danceBeatFrame;
-        private int _activeKeySlot;
         private int _statsSaveCounter;
         private bool _facingLeft;
         private float _posX;
@@ -123,8 +121,6 @@ namespace StardewDesktopPet
             StartPosition = FormStartPosition.Manual;
 
             _bubble = new SpeechBubbleForm();
-            _keyBubble = new SpeechBubbleForm();
-            _keyBubble.Compact = true;
             _foodOverlay = new FoodOverlayForm();
             _foodOverlay.FoodPlaced += OnFoodPlaced;
             _foodOverlay.PreviewMoved += OnFoodPreviewMoved;
@@ -138,7 +134,6 @@ namespace StardewDesktopPet
 
             // 辅助窗口显示/放置结束时，重新套用统一 Z 序（WinForms Show 会重置层级）。
             _bubble.ZOrderRefresh = ApplyZOrderToAll;
-            _keyBubble.ZOrderRefresh = ApplyZOrderToAll;
             _foodOverlay.ZOrderRefresh = ApplyZOrderToAll;
 
             _menu = BuildContextMenu();
@@ -193,6 +188,11 @@ namespace StardewDesktopPet
             _breakTimer = new Timer();
             _breakTimer.Tick += OnBreakReminder;
             ConfigureBreakTimer();
+
+            // 定时自发声：在设定基准分钟 ±2 内随机（预设 15/25/45，也可自定义 5~240）。
+            _periodicVoiceTimer = new Timer();
+            _periodicVoiceTimer.Tick += OnPeriodicVoice;
+            ConfigurePeriodicVoiceTimer();
 
             // 每 0.5 秒检查一次前台窗口是否是无边框全屏（例如 LOL 无边框模式）。
             _zOrderTimer = new Timer();
@@ -334,7 +334,7 @@ namespace StardewDesktopPet
         public bool IsYieldingToFullscreen { get { return _fullscreenYield; } }
 
         /// <summary>
-        /// 把主窗口和所有辅助窗口（对白气泡、按键气泡、食物、日记/统计/设置/熔炉）
+        /// 把主窗口和所有辅助窗口（对白气泡、食物、日记/统计/设置/熔炉）
         /// 统一套用同一个层级。这是「窗口置顶」开关真正作用于全部窗口的唯一入口。
         /// </summary>
         public void ApplyZOrderToAll()
@@ -344,7 +344,6 @@ namespace StardewDesktopPet
 
             if (IsHandleCreated) WindowZOrder.Apply(Handle, topMost, behind);
             ApplyZOrderTo(_bubble, topMost, behind);
-            ApplyZOrderTo(_keyBubble, topMost, behind);
 
             // 跟随鼠标的放置预览属于用户主动交互，临时置顶保证能点到；
             // 一旦放下或取消（IsPlacing=false）立刻回到统一层级。
@@ -390,8 +389,7 @@ namespace StardewDesktopPet
 
             if (yield)
             {
-                // 打游戏时暂停按键字符气泡，避免任何视觉/输入干扰。
-                _keyBubble.Hide();
+                // 打游戏时暂停按键字符提示，避免任何视觉/输入干扰。
                 _keyTextDirty = false;
                 _pendingKeyText = null;
             }
@@ -409,7 +407,6 @@ namespace StardewDesktopPet
                 case AIState.Drag: return "被提起来啦";
                 case AIState.Fall: return "自由落体中！";
                 case AIState.Eat: return "大口吃零食中~";
-                case AIState.KeyboardDance: return "跟着按键冒出字符气泡！";
                 case AIState.Flee: return "受惊逃跑中 🏃";
                 case AIState.FeedApproach: return "冲向美味食物中！";
                 case AIState.Action: return PetActions.GetLabel(Config.Pet, _forcedAction) + "中~";
@@ -565,13 +562,13 @@ namespace StardewDesktopPet
                 ApplyZOrderToAll();
             }
 
-            // 同一 tick 内的多次按键合并为一个气泡，不重复弹出。
+            // 同一 tick 内的多次按键合并为一个飘出文字，不重复弹出。
             if (_keyTextDirty)
             {
                 _keyTextDirty = false;
                 if (Config.KeyboardDanceEnabled && !_fullscreenYield)
                 {
-                    _keyBubble.ShowMessage(_pendingKeyText, GetKeyBubbleAnchor(), 1900);
+                    SpawnTextParticle(_pendingKeyText);
                 }
                 _pendingKeyText = null;
             }
@@ -579,12 +576,6 @@ namespace StardewDesktopPet
             if (_bubble.Visible)
             {
                 _bubble.UpdateAnchor(GetSpeechAnchor());
-                // 对白出现/消失或宠物移动时，按键气泡实时让位到对白上方。
-                if (_keyBubble.Visible) _keyBubble.UpdateAnchor(GetKeyBubbleAnchor());
-            }
-            else if (_keyBubble.Visible)
-            {
-                _keyBubble.UpdateAnchor(GetKeyBubbleAnchor());
             }
         }
 
@@ -622,6 +613,37 @@ namespace StardewDesktopPet
             ShowSpeech("……？！别一直按着我呀，溜了溜了！🏃", 2600);
         }
 
+        /// <summary>
+        /// 按键反应的纯逻辑：只决定「要不要冒气泡、冒什么字」，绝不动宠物当前状态。
+        /// 返回的 AIState 永远等于传入的 current —— 自检会遍历所有状态与开关组合
+        /// 断言这一点，防止以后又把走路/开心/进食打断成按键跳舞。
+        /// 菜单打开、全屏让位、隐藏、关闭开关，以及拖拽/下落/逃跑/追食物/进食/动作
+        /// 期间不冒气泡（这些动作需要专注），但状态同样保持不变。
+        /// </summary>
+        internal static AIState ApplyKeyReaction(
+            AIState current, bool menuOpen, bool fullscreenYield, bool visible, bool enabled,
+            int keys, int lc, int rc, int mc, string typedText, out string bubbleText)
+        {
+            bubbleText = null;
+            if (menuOpen || fullscreenYield || !visible || !enabled) return current;
+            if (current == AIState.Drag || current == AIState.Fall || current == AIState.Flee ||
+                current == AIState.FeedApproach || current == AIState.Eat || current == AIState.Action)
+            {
+                return current;
+            }
+
+            // Show the actual typed characters in a bubble above the pet's head.
+            if (keys > 0 && !string.IsNullOrEmpty(typedText))
+            {
+                bubbleText = typedText;
+            }
+            else if ((lc + rc + mc) > 0)
+            {
+                bubbleText = lc > 0 ? "L" : (rc > 0 ? "R" : "M");
+            }
+            return current;
+        }
+
         private void ProcessGlobalInput()
         {
             int keys, lc, rc, mc, slot;
@@ -633,32 +655,12 @@ namespace StardewDesktopPet
 
             Stats.RecordActivity(keys, lc, rc, mc);
 
-            // 菜单打开时不弹气泡：顶层气泡会打断菜单的鼠标捕获，造成首次点击失效。
-            if (_menuOpen) return;
-            // 全屏游戏让位时不冒按键气泡，键鼠活动仍照常计入统计。
-            if (_fullscreenYield) return;
-
-            if (!Visible || !Config.KeyboardDanceEnabled) return;
-            if (_state == AIState.Drag || _state == AIState.Fall || _state == AIState.Flee ||
-                _state == AIState.FeedApproach || _state == AIState.Eat || _state == AIState.Action)
+            string bubbleText;
+            _state = ApplyKeyReaction(_state, _menuOpen, _fullscreenYield, Visible,
+                Config.KeyboardDanceEnabled, keys, lc, rc, mc, typedText, out bubbleText);
+            if (!string.IsNullOrEmpty(bubbleText))
             {
-                return;
-            }
-
-            _state = AIState.KeyboardDance;
-            _danceTicksRemaining = 18;
-            _danceBeatFrame ^= 1;
-            _activeKeySlot = slot;
-
-            // Show the actual typed characters in a bubble above the pet's head
-            // instead of placing a pixel keyboard under its feet.
-            if (keys > 0 && !string.IsNullOrEmpty(typedText))
-            {
-                SpawnTextBubble(typedText);
-            }
-            else if ((lc + rc + mc) > 0)
-            {
-                SpawnTextBubble(lc > 0 ? "L" : (rc > 0 ? "R" : "M"));
+                SpawnTextBubble(bubbleText);
             }
         }
 
@@ -756,17 +758,6 @@ namespace StardewDesktopPet
                 {
                     _state = AIState.Idle;
                     _stateTicksRemaining = 40;
-                }
-                return;
-            }
-
-            if (_state == AIState.KeyboardDance)
-            {
-                _danceTicksRemaining--;
-                if (_danceTicksRemaining <= 0)
-                {
-                    _state = AIState.Idle;
-                    _stateTicksRemaining = _rng.Next(45, 90);
                 }
                 return;
             }
@@ -875,7 +866,7 @@ namespace StardewDesktopPet
         {
             if (_state == AIState.Action) return _forcedAction;
             if (_state == AIState.Walk || _state == AIState.FeedApproach || _state == AIState.Flee) return PetAction.Walk;
-            if (_state == AIState.Happy || _state == AIState.KeyboardDance) return PetAction.Happy;
+            if (_state == AIState.Happy) return PetAction.Happy;
             if (_state == AIState.Sleep) return PetAction.Sleep;
             if (_state == AIState.Eat) return PetAction.Eat;
             return PetAction.Idle;
@@ -994,7 +985,7 @@ namespace StardewDesktopPet
             });
         }
 
-        // 最后一个按键文本；连打时由 OnTick 合并到同一个窗口气泡，避免堆叠。
+        // 最后一个按键文本；连打时由 OnTick 合并到同一个飘出文字，避免堆叠。
         private string _pendingKeyText;
         private bool _keyTextDirty;
 
@@ -1005,15 +996,57 @@ namespace StardewDesktopPet
             _keyTextDirty = true;
         }
 
-        // 按键气泡锚点：与对白同款木框样式，但排在对白气泡的上方，绝不遮挡对白。
-        private Point GetKeyBubbleAnchor()
+        // 按键提示：和睡觉的 Zzz 一样画在主画布上的浮动粒子——无木框，
+        // 从头顶飘出、上浮、淡出消失。连打时只保留最新一个，不堆叠遮挡宠物。
+        private static readonly Font KeyTextFont = new Font("Microsoft YaHei", 12f, FontStyle.Bold);
+
+        private void SpawnTextParticle(string text)
         {
-            Point anchor = GetSpeechAnchor();
-            if (_bubble.Visible && _bubble.BubbleHeight > 0)
+            if (string.IsNullOrEmpty(text)) return;
+            for (int i = _particles.Count - 1; i >= 0; i--)
             {
-                anchor.Y -= (_bubble.BubbleHeight + SpeechBubbleForm.AnchorGap + 4);
+                if (!string.IsNullOrEmpty(_particles[i].Text)) _particles.RemoveAt(i);
             }
-            return anchor;
+            _particles.Add(new FloatingParticle
+            {
+                Text = text,
+                OffsetX = _rng.Next(-6, 7),
+                OffsetY = 0,
+                VelY = -0.85f,
+                Life = 52,
+                MaxLife = 52
+            });
+        }
+
+        // 无边框浮动文字：深色描边 + 浅色字（像素 RPG 描边风），尾段淡出。
+        private void DrawFloatingText(Graphics g, FloatingParticle p, int canvasWidth)
+        {
+            string text = p.Text;
+            if (string.IsNullOrEmpty(text)) return;
+
+            int maxW = canvasWidth - 12;
+            while (text.Length > 1 && g.MeasureString(text, KeyTextFont).Width > maxW)
+            {
+                text = text.Substring(0, text.Length - 1);
+            }
+
+            float ratio = p.MaxLife > 0 ? p.Life / (float)p.MaxLife : 0f;
+            int a = (int)(255 * Math.Min(1f, ratio * 1.6f));
+            if (a <= 0) return;
+
+            SizeF m = g.MeasureString(text, KeyTextFont);
+            float px = (canvasWidth - m.Width) / 2f + p.OffsetX;
+            float py = CanvasPadTop - m.Height - 2f + p.OffsetY;
+
+            using (SolidBrush outline = new SolidBrush(Color.FromArgb(a, 58, 30, 10)))
+            using (SolidBrush fill = new SolidBrush(Color.FromArgb(a, 255, 238, 182)))
+            {
+                g.DrawString(text, KeyTextFont, outline, px - 1, py);
+                g.DrawString(text, KeyTextFont, outline, px + 1, py);
+                g.DrawString(text, KeyTextFont, outline, px, py - 1);
+                g.DrawString(text, KeyTextFont, outline, px, py + 1);
+                g.DrawString(text, KeyTextFont, fill, px, py);
+            }
         }
 
         // ---- 空闲脏检查：上一帧用到的「决定画面」的全部输入 ----
@@ -1040,7 +1073,6 @@ namespace StardewDesktopPet
                     anim = PetAnim.Walk;
                     break;
                 case AIState.Happy:
-                case AIState.KeyboardDance:
                     anim = PetAnim.Happy;
                     break;
                 case AIState.Sleep:
@@ -1065,8 +1097,7 @@ namespace StardewDesktopPet
             int speedDiv = walking ? 3
                 : ((_state == AIState.Drag || _state == AIState.Happy || _state == AIState.Eat) ? 5 : 10);
             int frameMask = walking ? 3 : 1;
-            int frameIdx = _state == AIState.Action ? _actionFrame
-                : (_state == AIState.KeyboardDance ? _danceBeatFrame : ((_animCounter / speedDiv) & frameMask));
+            int frameIdx = _state == AIState.Action ? _actionFrame : ((_animCounter / speedDiv) & frameMask);
             int eatDir = GetFacingDirection();
             Bitmap sprite;
             bool humanEatAction = _state == AIState.Action && _forcedAction == PetAction.Eat;
@@ -1091,13 +1122,9 @@ namespace StardewDesktopPet
                 sprite = PixelSprites.GetPetFrame(Config.Pet, anim, frameIdx, eatDir);
             }
 
+            // 按键只冒气泡，不再让宠物跳动：偏移恒为 0，保持漫步/开心等原有姿态。
             petOffsetX = 0;
             petOffsetY = 0;
-            if (_state == AIState.KeyboardDance)
-            {
-                petOffsetX = (_danceBeatFrame == 0 ? -1 : 1) * Math.Max(1, Config.Scale / 4);
-                petOffsetY = _danceBeatFrame == 0 ? -Math.Max(1, Config.Scale / 2) : 0;
-            }
             shadow = _state != AIState.Drag && _state != AIState.Fall;
             return sprite;
         }
@@ -1173,9 +1200,14 @@ namespace StardewDesktopPet
                     g.DrawImage(sprite, dest);
                 }
 
-                // Draw floating particles (hearts, notes, Zzz, treats, dizzy, ellipsis)
+                // Draw floating particles (hearts, notes, Zzz, treats, dizzy, ellipsis, key text)
                 foreach (FloatingParticle p in _particles)
                 {
+                    if (!string.IsNullOrEmpty(p.Text))
+                    {
+                        DrawFloatingText(g, p, w);
+                        continue;
+                    }
                     Bitmap emoteBmp = PixelSprites.GetEmote(p.Emote);
                     // 食物表情统一按 32×32 显示；其他表情保留原缩放。
                     bool foodEmote = PixelSprites.IsFeedFood(p.Emote);
@@ -1235,6 +1267,83 @@ namespace StardewDesktopPet
             Config.AnimalVoiceEnabled = enabled;
             PetVoice.Enabled = enabled;
             Config.Save();
+        }
+
+        // 定时自发声开关：只负责定时器启停，不改宠物状态、不动其它音效开关。
+        public void SetPeriodicVoiceEnabled(bool enabled)
+        {
+            Config.PeriodicVoiceEnabled = enabled;
+            Config.Save();
+            ConfigurePeriodicVoiceTimer();
+        }
+
+        // 自发声间隔的合法范围：5~240 分钟。预设 15/25/45，也允许在设置里手动输入。
+        internal static int ClampPeriodicVoiceMinutes(int minutes)
+        {
+            return Math.Max(5, Math.Min(240, minutes));
+        }
+
+        public void SetPeriodicVoiceMinutes(int minutes)
+        {
+            Config.PeriodicVoiceMinutes = ClampPeriodicVoiceMinutes(minutes);
+            Config.Save();
+            ConfigurePeriodicVoiceTimer();
+        }
+
+        // 托盘菜单的「自定义间隔」输入窗。用 NumericUpDown 限制在 5~240，避免非法值写进配置。
+        private bool PromptCustomVoiceMinutes(out int minutes)
+        {
+            minutes = Config.PeriodicVoiceMinutes;
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "自定义自发声间隔";
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.StartPosition = FormStartPosition.CenterScreen;
+                dlg.MinimizeBox = false;
+                dlg.MaximizeBox = false;
+                dlg.ClientSize = new Size(330, 96);
+
+                Label lbl = new Label
+                {
+                    Text = "间隔（5~240 分钟）：",
+                    Location = new Point(18, 24),
+                    Size = new Size(150, 24),
+                    Font = new Font("Microsoft YaHei", 9f),
+                    BackColor = Color.Transparent
+                };
+                NumericUpDown nud = new NumericUpDown
+                {
+                    Minimum = 5,
+                    Maximum = 240,
+                    Value = ClampPeriodicVoiceMinutes(Config.PeriodicVoiceMinutes),
+                    Location = new Point(168, 21),
+                    Size = new Size(70, 26)
+                };
+                Button ok = new Button
+                {
+                    Text = "确定",
+                    DialogResult = DialogResult.OK,
+                    Location = new Point(250, 20),
+                    Size = new Size(66, 28)
+                };
+                Button cancel = new Button
+                {
+                    Text = "取消",
+                    DialogResult = DialogResult.Cancel,
+                    Location = new Point(250, 54),
+                    Size = new Size(66, 28)
+                };
+                dlg.AcceptButton = ok;
+                dlg.CancelButton = cancel;
+                dlg.Controls.Add(lbl);
+                dlg.Controls.Add(nud);
+                dlg.Controls.Add(ok);
+                dlg.Controls.Add(cancel);
+
+                if (dlg.ShowDialog() != DialogResult.OK) return false;
+                minutes = (int)nud.Value;
+                return true;
+            }
         }
 
         /// <summary>
@@ -1402,7 +1511,7 @@ namespace StardewDesktopPet
             if (Visible)
             {
                 _bubble.Hide();
-                _keyBubble.Hide();
+                _particles.Clear();
                 AbortEating();
                 _foodOverlay.ClearFood();
                 _placedFoodActive = false;
@@ -1491,6 +1600,41 @@ namespace StardewDesktopPet
             _state = AIState.Happy;
             _stateTicksRemaining = 40;
             ShowSpeech("⚡ 体力快耗尽啦！起身喝口水、远眺休息一下吧~", 6000);
+        }
+
+        // 下次自发声的间隔（分钟）：在设定的基准分钟 ±2 内随机，且始终落在 5~240 之间。
+        // 纯函数供自检覆盖「预设 15/25/45 + 自定义值」和「±2 抖动」两条约束。
+        internal static int NextPeriodicVoiceMinutes(int baseMinutes, int seed)
+        {
+            int center = ClampPeriodicVoiceMinutes(baseMinutes);
+            int jitter = new Random(seed).Next(-2, 3);
+            return ClampPeriodicVoiceMinutes(center + jitter);
+        }
+
+        private void ConfigurePeriodicVoiceTimer()
+        {
+            _periodicVoiceTimer.Stop();
+            if (!Config.PeriodicVoiceEnabled) return;
+            int minutes = NextPeriodicVoiceMinutes(Config.PeriodicVoiceMinutes, Environment.TickCount);
+            _periodicVoiceTimer.Interval = minutes * 60 * 1000;
+            _periodicVoiceTimer.Start();
+        }
+
+        private void OnPeriodicVoice(object sender, EventArgs e)
+        {
+            // 重新排下一次，间隔在设定基准 ±2 分钟内抖动。
+            ConfigurePeriodicVoiceTimer();
+            if (!Visible || _fullscreenYield || _menuOpen) return;
+
+            // 用自己的声音：有专属素材才叫，没有（兔子/熔炉）就安静，不用复古音冒充。
+            bool wasEnabled = PetVoice.Enabled;
+            PetVoice.Enabled = true;
+            bool ok = PetVoice.Play(Config.Pet, false);
+            PetVoice.Enabled = wasEnabled;
+            if (!ok) return; // 没有自有素材 / 音频异常：保持安静，不打扰。
+
+            SpawnParticle(EmoteType.Music);
+            ShowSpeech("♪ 在无人的角落，轻轻哼起了歌~", 3000);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -1594,8 +1738,11 @@ namespace StardewDesktopPet
         private ToolStripMenuItem _miSound;
         private ToolStripMenuItem _miVoice;
         private ToolStripMenuItem _miKeyboardDance;
+        private ToolStripMenuItem _miPeriodicVoice;
+        private ToolStripMenuItem _miPeriodicVoiceCustom;
         private ToolStripMenuItem _miToggleVisible;
         private readonly Dictionary<int, ToolStripMenuItem> _volumeMenuItems = new Dictionary<int, ToolStripMenuItem>();
+        private readonly Dictionary<int, ToolStripMenuItem> _periodicVoiceMenuItems = new Dictionary<int, ToolStripMenuItem>();
         private ToolStripMenuItem _actionMenu;
         private readonly Dictionary<PetType, ToolStripMenuItem> _petMenuItems = new Dictionary<PetType, ToolStripMenuItem>();
         private readonly Dictionary<int, ToolStripMenuItem> _scaleMenuItems = new Dictionary<int, ToolStripMenuItem>();
@@ -1703,9 +1850,11 @@ namespace StardewDesktopPet
             {
                 Config.KeyboardDanceEnabled = !Config.KeyboardDanceEnabled;
                 Config.Save();
-                if (!Config.KeyboardDanceEnabled && _state == AIState.KeyboardDance)
+                // 关闭开关只停飘字，不改状态：宠物保持当前动作继续。
+                if (!Config.KeyboardDanceEnabled)
                 {
-                    _state = AIState.Idle;
+                    for (int i = _particles.Count - 1; i >= 0; i--)
+                        if (!string.IsNullOrEmpty(_particles[i].Text)) _particles.RemoveAt(i);
                 }
             });
             menu.Items.Add(_miKeyboardDance);
@@ -1728,6 +1877,32 @@ namespace StardewDesktopPet
                 PlayVoicePreview();
             });
             menu.Items.Add(miVoiceTest);
+
+            _miPeriodicVoice = new ToolStripMenuItem("🎵 定时自发声（用自己的声音）", null, (s, e) =>
+            {
+                SetPeriodicVoiceEnabled(!Config.PeriodicVoiceEnabled);
+            });
+            menu.Items.Add(_miPeriodicVoice);
+
+            ToolStripMenuItem periodicVoiceMenu = new ToolStripMenuItem("🕐 自发声间隔");
+            foreach (int mins in new[] { 15, 25, 45 })
+            {
+                int captured = mins;
+                ToolStripMenuItem item = new ToolStripMenuItem(
+                    string.Format("约每 {0} 分钟 (±2)", mins), null, (s, e) =>
+                    {
+                        SetPeriodicVoiceMinutes(captured);
+                    });
+                _periodicVoiceMenuItems[mins] = item;
+                periodicVoiceMenu.DropDownItems.Add(item);
+            }
+            _miPeriodicVoiceCustom = new ToolStripMenuItem("✎ 自定义…（5~240 分钟）", null, (s, e) =>
+            {
+                int custom;
+                if (PromptCustomVoiceMinutes(out custom)) SetPeriodicVoiceMinutes(custom);
+            });
+            periodicVoiceMenu.DropDownItems.Add(_miPeriodicVoiceCustom);
+            menu.Items.Add(periodicVoiceMenu);
 
             // 音量：SoundPlayer 没有音量接口，由 SoundEngine 在加载时按比例缩放 PCM 实现。
             ToolStripMenuItem volumeMenu = new ToolStripMenuItem("🔊 音量");
@@ -1784,6 +1959,20 @@ namespace StardewDesktopPet
             _miSound.Checked = Config.SoundEnabled;
             _miVoice.Checked = Config.AnimalVoiceEnabled;
             _miKeyboardDance.Checked = Config.KeyboardDanceEnabled;
+            _miPeriodicVoice.Checked = Config.PeriodicVoiceEnabled;
+            bool presetMatched = false;
+            foreach (var kv in _periodicVoiceMenuItems)
+            {
+                kv.Value.Checked = (kv.Key == Config.PeriodicVoiceMinutes);
+                if (kv.Value.Checked) presetMatched = true;
+            }
+            if (_miPeriodicVoiceCustom != null)
+            {
+                _miPeriodicVoiceCustom.Checked = !presetMatched;
+                _miPeriodicVoiceCustom.Text = presetMatched
+                    ? "✎ 自定义…（5~240 分钟）"
+                    : string.Format("✎ 自定义…（当前 {0} 分钟）", Config.PeriodicVoiceMinutes);
+            }
             foreach (var kv in _volumeMenuItems) kv.Value.Checked = (kv.Key == Config.Volume);
 
             foreach (var kv in _petMenuItems) kv.Value.Checked = (kv.Key == Config.Pet);
@@ -1886,11 +2075,12 @@ namespace StardewDesktopPet
                 _tickTimer.Dispose();
                 _breakTimer.Stop();
                 _breakTimer.Dispose();
+                _periodicVoiceTimer.Stop();
+                _periodicVoiceTimer.Dispose();
                 _zOrderTimer.Stop();
                 _zOrderTimer.Dispose();
                 _inputMonitor.Dispose();
                 _bubble.Dispose();
-                _keyBubble.Dispose();
                 _foodOverlay.Dispose();
                 if (_statusCard != null) _statusCard.Dispose();
                 if (_statsForm != null) _statsForm.Dispose();

@@ -48,11 +48,8 @@ namespace StardewDesktopPet
             get { return true; }
         }
 
-        // 气泡底边与锚点的垂直间距；按键气泡避让对白时复用同一套几何。
+        // 气泡底边与锚点的垂直间距。
         public const int AnchorGap = 4;
-
-        // 按键气泡沿用对白木框样式，只切换为更紧凑的尺寸。
-        public bool Compact { get; set; }
 
         // 气泡窗口刚显示时，请 PetWindow 重新套用统一 Z 序（WinForms Show 会重置层级）。
         public Action ZOrderRefresh { get; set; }
@@ -115,36 +112,25 @@ namespace StardewDesktopPet
                 _cachedBitmap.Dispose();
                 _cachedBitmap = null;
             }
-            _cachedBitmap = Compact ? RenderCompactBubble(_message) : RenderBubble(_message);
+            _cachedBitmap = RenderBubble(_message);
         }
 
-        // 对白气泡：保持原有木框尺寸和字号。
+        // 对白气泡：木框尺寸和字号。
         public static Bitmap RenderBubble(string message)
         {
-            return RenderBubbleInternal(message, false);
-        }
-
-        // 按键气泡：同一套木框/配色，但缩小字号、留白和最小尺寸。
-        public static Bitmap RenderCompactBubble(string message)
-        {
-            return RenderBubbleInternal(message, true);
-        }
-
-        private static Bitmap RenderBubbleInternal(string message, bool compact)
-        {
-            float fontSize = compact ? 8.25f : 9.5f;
-            int maxTextWidth = compact ? 120 : 230;
-            int padX = compact ? 7 : 14;
-            int padY = compact ? 4 : 10;
-            int tailH = compact ? 5 : 8;
-            int minWidth = compact ? 40 : 90;
-            int minBoxHeight = compact ? 22 : 36;
-            int shadowOffset = compact ? 2 : 3;
-            int innerInset = compact ? 3 : 4;
-            int tailHalfWidth = compact ? 5 : 7;
-            int tailInnerHalfWidth = compact ? 3 : 5;
-            int tailInnerBaseOffset = compact ? 3 : 4;
-            int tailInnerTipOffset = compact ? 3 : 4;
+            float fontSize = 9.5f;
+            int maxTextWidth = 230;
+            int padX = 14;
+            int padY = 10;
+            int tailH = 8;
+            int minWidth = 90;
+            int minBoxHeight = 36;
+            int shadowOffset = 3;
+            int innerInset = 4;
+            int tailHalfWidth = 7;
+            int tailInnerHalfWidth = 5;
+            int tailInnerBaseOffset = 4;
+            int tailInnerTipOffset = 4;
 
             using (Font font = new Font("Microsoft YaHei", fontSize, FontStyle.Bold))
             using (Bitmap tmp = new Bitmap(1, 1))

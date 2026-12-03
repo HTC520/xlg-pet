@@ -53,7 +53,7 @@ namespace StardewDesktopPet
             new KeyValuePair<EmoteType, string>(EmoteType.Wheat, "🌾 小麦"),
             new KeyValuePair<EmoteType, string>(EmoteType.GiantCauliflower, "🥬 巨型花椰菜"),
             new KeyValuePair<EmoteType, string>(EmoteType.GiantMelon, "🍈 巨型甜瓜"),
-            new KeyValuePair<EmoteType, string>(EmoteType.GiantPowdermelon, "🍉 巨型粉红瓜"),
+            new KeyValuePair<EmoteType, string>(EmoteType.GiantPowdermelon, "🍉 巨型霜瓜"),
             new KeyValuePair<EmoteType, string>(EmoteType.GiantPumpkin, "🎃 巨型南瓜"),
             new KeyValuePair<EmoteType, string>(EmoteType.GiantQiFruit, "🔮 巨型齐果"),
             new KeyValuePair<EmoteType, string>(EmoteType.VoidMayo, "🖤 虚空蛋黄酱"),

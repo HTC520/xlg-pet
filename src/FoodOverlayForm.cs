@@ -99,6 +99,11 @@ namespace StardewDesktopPet
             if (ZOrderRefresh != null) ZOrderRefresh();
         }
 
+        // 分层窗口的鼠标命中基于 alpha：alpha=0 的像素会穿透。辣椒/胡萝卜这类
+        // 图片非透明区域只占 22%~32%，点在透明处就会「放置不了」。预览阶段铺一层
+        // 肉眼不可见的最低 alpha 底色，让整个窗口都可点击；放置完成后再设为穿透。
+        public const byte ClickHitAlpha = 8;
+
         // 每吃一口把桌面食物缩一档：100% → 75% → 50% → 25%。
         // 纯函数便于 --self-test 校验逐口进度。
         public static float ResolveFoodScale(int bitesEaten, int totalBites)
@@ -162,7 +167,19 @@ namespace StardewDesktopPet
             using (Bitmap canvas = new Bitmap(w, h, PixelFormat.Format32bppArgb))
             using (Graphics g = Graphics.FromImage(canvas))
             {
-                g.Clear(Color.Transparent);
+                // 跟随鼠标的预览阶段：整窗铺一层极低 alpha，透明区域也能接收点击，
+                // 否则辣椒(22%)/胡萝卜(32%)这类细长素材大量透明像素会穿透鼠标。
+                if (_following)
+                {
+                    using (SolidBrush hit = new SolidBrush(Color.FromArgb(ClickHitAlpha, 0, 0, 0)))
+                    {
+                        g.FillRectangle(hit, 0, 0, w, h);
+                    }
+                }
+                else
+                {
+                    g.Clear(Color.Transparent);
+                }
                 g.InterpolationMode = InterpolationMode.NearestNeighbor;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
 

@@ -33,6 +33,7 @@ if not errorlevel 1 (
 
 "%CSC%" /nologo /target:winexe /optimize+ /out:StardewPet.exe ^
   /win32icon:assets\food\Starfruit.ico ^
+  /win32manifest:src\StardewPet.manifest ^
   /reference:System.dll ^
   /reference:System.Drawing.dll ^
   /reference:System.Windows.Forms.dll ^

@@ -224,6 +224,14 @@ namespace StardewDesktopPet
                 return false;
             }
 
+            // 分层窗口透明像素会穿透鼠标：辣椒等非透明区仅 22% 的素材必须靠
+            // 极低 alpha 底色兜底才能点得到。校验兜底值非零且足够低（不挡视线）。
+            if (FoodOverlayForm.ClickHitAlpha < 1 || FoodOverlayForm.ClickHitAlpha > 24)
+            {
+                Console.Error.WriteLine("Food click-hit alpha out of range.");
+                return false;
+            }
+
             string haleyLine = StardewData.GetBiteReaction(PetType.Haley, EmoteType.Starfruit, 1, 1);
             string pennyLine = StardewData.GetBiteReaction(PetType.Penny, EmoteType.GiantPumpkin, 4, 4);
             if (haleyLine.IndexOf("拍张照") < 0 || pennyLine.IndexOf("(4/4)") < 0)
@@ -254,6 +262,30 @@ namespace StardewDesktopPet
                 !new PetConfig().AnimalVoiceEnabled)
             {
                 Console.Error.WriteLine("Voice mapping / config validation failed.");
+                return false;
+            }
+            // 定时自发声：默认开启，预设 15/25/45 + 自定义 5~240，每次在基准 ±2 内抖动，可关。
+            PetConfig periodicCfg = new PetConfig();
+            int[] voiceBases = { 15, 25, 45, 5, 60, 240 };
+            for (int i = 0; i < voiceBases.Length; i++)
+            {
+                int lo = Math.Max(5, voiceBases[i] - 2);
+                int hi = Math.Min(240, voiceBases[i] + 2);
+                for (int seed = 0; seed < 12; seed++)
+                {
+                    int m = PetWindow.NextPeriodicVoiceMinutes(voiceBases[i], seed);
+                    if (m < lo || m > hi)
+                    {
+                        Console.Error.WriteLine("Periodic voice minutes out of range: " + m);
+                        return false;
+                    }
+                }
+            }
+            if (PetWindow.ClampPeriodicVoiceMinutes(1) != 5 ||
+                PetWindow.ClampPeriodicVoiceMinutes(999) != 240 ||
+                !periodicCfg.PeriodicVoiceEnabled || periodicCfg.PeriodicVoiceMinutes != 25)
+            {
+                Console.Error.WriteLine("Periodic voice config validation failed.");
                 return false;
             }
             // 多个叫声必须轮换，不会每次都播同一段。
@@ -519,6 +551,123 @@ namespace StardewDesktopPet
                 !InputMonitor.ShouldRevealText(true, 0);
         }
 
+        /// <summary>
+        /// 按键不打断行为回归检查：遍历全部 AIState 与开关组合，断言
+        /// ApplyKeyReaction 返回的状态恒等于输入状态；只有在允许的状态下
+        /// 才产出气泡文字。旧实现把状态强制切成 KeyboardDance，走路/开心/打盹
+        /// 会被按键打断，18 tick 后又强制回 Idle。
+        /// </summary>
+        private static bool ValidateKeyInput()
+        {
+            PetWindow.AIState[] states = (PetWindow.AIState[])Enum.GetValues(typeof(PetWindow.AIState));
+            bool[] flags = { false, true };
+            foreach (PetWindow.AIState s in states)
+            {
+                foreach (bool menuOpen in flags)
+                {
+                    foreach (bool yielded in flags)
+                    {
+                        foreach (bool visible in flags)
+                        {
+                            foreach (bool enabled in flags)
+                            {
+                                string bubble;
+                                PetWindow.AIState after = PetWindow.ApplyKeyReaction(
+                                    s, menuOpen, yielded, visible, enabled,
+                                    1, 0, 0, 0, "AB", out bubble);
+                                if (after != s)
+                                {
+                                    Console.Error.WriteLine("Key input changed state: " + s +
+                                        " -> " + after + " (menu=" + menuOpen + " yield=" + yielded +
+                                        " visible=" + visible + " enabled=" + enabled + ")");
+                                    return false;
+                                }
+                                bool focused = s == PetWindow.AIState.Drag ||
+                                    s == PetWindow.AIState.Fall || s == PetWindow.AIState.Flee ||
+                                    s == PetWindow.AIState.FeedApproach ||
+                                    s == PetWindow.AIState.Eat || s == PetWindow.AIState.Action;
+                                bool allowed = !menuOpen && !yielded && visible && enabled && !focused;
+                                if (allowed && bubble != "AB")
+                                {
+                                    Console.Error.WriteLine("Key bubble missing in state " + s);
+                                    return false;
+                                }
+                                if (!allowed && bubble != null)
+                                {
+                                    Console.Error.WriteLine("Key bubble leaked in state " + s);
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // 鼠标点击气泡文字映射：L / R / M。
+            string clickBubble;
+            PetWindow.ApplyKeyReaction(PetWindow.AIState.Walk, false, false, true, true,
+                0, 1, 0, 0, null, out clickBubble);
+            if (clickBubble != "L") return false;
+            PetWindow.ApplyKeyReaction(PetWindow.AIState.Walk, false, false, true, true,
+                0, 0, 1, 0, null, out clickBubble);
+            if (clickBubble != "R") return false;
+            PetWindow.ApplyKeyReaction(PetWindow.AIState.Walk, false, false, true, true,
+                0, 0, 0, 1, null, out clickBubble);
+            if (clickBubble != "M") return false;
+            return true;
+        }
+
+        /// <summary>
+        /// 版本资源自检：资源管理器「属性 → 详细信息」必须能看到
+        /// 文件说明 / 公司 / 产品 / 版权 / 文件版本。旧 exe 完全没有这些字段，
+        /// 属性页空白，容易被当成无发布者信息的未知程序。
+        /// 这里读的是 Win32 版本资源（FileVersionInfo），和用户在属性页看到的一致。
+        /// </summary>
+        private static bool ValidateAssemblyInfo()
+        {
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                object[] title = asm.GetCustomAttributes(typeof(AssemblyTitleAttribute), false);
+                object[] company = asm.GetCustomAttributes(typeof(AssemblyCompanyAttribute), false);
+                object[] product = asm.GetCustomAttributes(typeof(AssemblyProductAttribute), false);
+                object[] copyright = asm.GetCustomAttributes(typeof(AssemblyCopyrightAttribute), false);
+                if (title.Length != 1 || company.Length != 1 || product.Length != 1 || copyright.Length != 1)
+                {
+                    Console.Error.WriteLine("Assembly metadata attributes missing.");
+                    return false;
+                }
+                if (string.IsNullOrEmpty(((AssemblyTitleAttribute)title[0]).Title) ||
+                    string.IsNullOrEmpty(((AssemblyCompanyAttribute)company[0]).Company) ||
+                    string.IsNullOrEmpty(((AssemblyProductAttribute)product[0]).Product) ||
+                    string.IsNullOrEmpty(((AssemblyCopyrightAttribute)copyright[0]).Copyright))
+                {
+                    Console.Error.WriteLine("Assembly metadata attributes empty.");
+                    return false;
+                }
+                System.Diagnostics.FileVersionInfo vi =
+                    System.Diagnostics.FileVersionInfo.GetVersionInfo(asm.Location);
+                if (string.IsNullOrEmpty(vi.FileDescription) ||
+                    string.IsNullOrEmpty(vi.CompanyName) ||
+                    string.IsNullOrEmpty(vi.ProductName) ||
+                    string.IsNullOrEmpty(vi.LegalCopyright) ||
+                    vi.FileVersion != "0.0.6.0" ||
+                    vi.ProductVersion != "0.0.6")
+                {
+                    Console.Error.WriteLine("Win32 version resource missing or wrong: desc=" +
+                        vi.FileDescription + " company=" + vi.CompanyName +
+                        " product=" + vi.ProductName + " copyright=" + vi.LegalCopyright +
+                        " file=" + vi.FileVersion + " productVer=" + vi.ProductVersion);
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("Assembly info validation threw: " + ex.Message);
+                return false;
+            }
+        }
+
         private static int RunSelfTest()
         {
             foreach (PetType pt in Enum.GetValues(typeof(PetType)))
@@ -715,6 +864,18 @@ namespace StardewDesktopPet
                 return 20;
             }
 
+            if (!ValidateAssemblyInfo())
+            {
+                Console.Error.WriteLine("Assembly info validation failed.");
+                return 21;
+            }
+
+            if (!ValidateKeyInput())
+            {
+                Console.Error.WriteLine("Key input does not preserve pet behavior.");
+                return 22;
+            }
+
             int petCount = Enum.GetValues(typeof(PetType)).Length;
             int animCount = Enum.GetValues(typeof(PetAnim)).Length;
             int emoteCount = Enum.GetValues(typeof(EmoteType)).Length;
@@ -724,7 +885,7 @@ namespace StardewDesktopPet
                 if (PixelSprites.IsFoodEmote(em)) foodCount++;
             }
             Console.WriteLine(string.Format(
-                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + error log + screen-change recovery + password-field privacy verified.",
+                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + food click-hit + periodic voice (15/25/45 + custom, ±2min) + error log + screen-change recovery + password-field privacy + version resources + non-interrupting key input verified.",
                 petCount, animCount, emoteCount, foodCount));
             return 0;
         }

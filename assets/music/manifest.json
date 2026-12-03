@@ -1,0 +1,207 @@
+{
+  "base_midi": 60,
+  "sample_rate": 44032,
+  "note_count": 25,
+  "notes": [
+    {
+      "index": 0,
+      "midi": 48,
+      "note": "C3",
+      "semis_from_base": -12,
+      "playback_rate": 0.5,
+      "file": "note_00_m48_C3.wav"
+    },
+    {
+      "index": 1,
+      "midi": 49,
+      "note": "C#3",
+      "semis_from_base": -11,
+      "playback_rate": 0.529732,
+      "file": "note_01_m49_C#3.wav"
+    },
+    {
+      "index": 2,
+      "midi": 50,
+      "note": "D3",
+      "semis_from_base": -10,
+      "playback_rate": 0.561231,
+      "file": "note_02_m50_D3.wav"
+    },
+    {
+      "index": 3,
+      "midi": 51,
+      "note": "D#3",
+      "semis_from_base": -9,
+      "playback_rate": 0.594604,
+      "file": "note_03_m51_D#3.wav"
+    },
+    {
+      "index": 4,
+      "midi": 52,
+      "note": "E3",
+      "semis_from_base": -8,
+      "playback_rate": 0.629961,
+      "file": "note_04_m52_E3.wav"
+    },
+    {
+      "index": 5,
+      "midi": 53,
+      "note": "F3",
+      "semis_from_base": -7,
+      "playback_rate": 0.66742,
+      "file": "note_05_m53_F3.wav"
+    },
+    {
+      "index": 6,
+      "midi": 54,
+      "note": "F#3",
+      "semis_from_base": -6,
+      "playback_rate": 0.707107,
+      "file": "note_06_m54_F#3.wav"
+    },
+    {
+      "index": 7,
+      "midi": 55,
+      "note": "G3",
+      "semis_from_base": -5,
+      "playback_rate": 0.749154,
+      "file": "note_07_m55_G3.wav"
+    },
+    {
+      "index": 8,
+      "midi": 56,
+      "note": "G#3",
+      "semis_from_base": -4,
+      "playback_rate": 0.793701,
+      "file": "note_08_m56_G#3.wav"
+    },
+    {
+      "index": 9,
+      "midi": 57,
+      "note": "A3",
+      "semis_from_base": -3,
+      "playback_rate": 0.840896,
+      "file": "note_09_m57_A3.wav"
+    },
+    {
+      "index": 10,
+      "midi": 58,
+      "note": "A#3",
+      "semis_from_base": -2,
+      "playback_rate": 0.890899,
+      "file": "note_10_m58_A#3.wav"
+    },
+    {
+      "index": 11,
+      "midi": 59,
+      "note": "B3",
+      "semis_from_base": -1,
+      "playback_rate": 0.943874,
+      "file": "note_11_m59_B3.wav"
+    },
+    {
+      "index": 12,
+      "midi": 60,
+      "note": "C4",
+      "semis_from_base": 0,
+      "playback_rate": 1.0,
+      "file": "note_12_m60_C4.wav"
+    },
+    {
+      "index": 13,
+      "midi": 61,
+      "note": "C#4",
+      "semis_from_base": 1,
+      "playback_rate": 1.059463,
+      "file": "note_13_m61_C#4.wav"
+    },
+    {
+      "index": 14,
+      "midi": 62,
+      "note": "D4",
+      "semis_from_base": 2,
+      "playback_rate": 1.122462,
+      "file": "note_14_m62_D4.wav"
+    },
+    {
+      "index": 15,
+      "midi": 63,
+      "note": "D#4",
+      "semis_from_base": 3,
+      "playback_rate": 1.189207,
+      "file": "note_15_m63_D#4.wav"
+    },
+    {
+      "index": 16,
+      "midi": 64,
+      "note": "E4",
+      "semis_from_base": 4,
+      "playback_rate": 1.259921,
+      "file": "note_16_m64_E4.wav"
+    },
+    {
+      "index": 17,
+      "midi": 65,
+      "note": "F4",
+      "semis_from_base": 5,
+      "playback_rate": 1.33484,
+      "file": "note_17_m65_F4.wav"
+    },
+    {
+      "index": 18,
+      "midi": 66,
+      "note": "F#4",
+      "semis_from_base": 6,
+      "playback_rate": 1.414214,
+      "file": "note_18_m66_F#4.wav"
+    },
+    {
+      "index": 19,
+      "midi": 67,
+      "note": "G4",
+      "semis_from_base": 7,
+      "playback_rate": 1.498307,
+      "file": "note_19_m67_G4.wav"
+    },
+    {
+      "index": 20,
+      "midi": 68,
+      "note": "G#4",
+      "semis_from_base": 8,
+      "playback_rate": 1.587401,
+      "file": "note_20_m68_G#4.wav"
+    },
+    {
+      "index": 21,
+      "midi": 69,
+      "note": "A4",
+      "semis_from_base": 9,
+      "playback_rate": 1.681793,
+      "file": "note_21_m69_A4.wav"
+    },
+    {
+      "index": 22,
+      "midi": 70,
+      "note": "A#4",
+      "semis_from_base": 10,
+      "playback_rate": 1.781797,
+      "file": "note_22_m70_A#4.wav"
+    },
+    {
+      "index": 23,
+      "midi": 71,
+      "note": "B4",
+      "semis_from_base": 11,
+      "playback_rate": 1.887749,
+      "file": "note_23_m71_B4.wav"
+    },
+    {
+      "index": 24,
+      "midi": 72,
+      "note": "C5",
+      "semis_from_base": 12,
+      "playback_rate": 2.0,
+      "file": "note_24_m72_C5.wav"
+    }
+  ]
+}
