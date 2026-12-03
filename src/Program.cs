@@ -657,8 +657,8 @@ namespace StardewDesktopPet
                     string.IsNullOrEmpty(vi.CompanyName) ||
                     string.IsNullOrEmpty(vi.ProductName) ||
                     string.IsNullOrEmpty(vi.LegalCopyright) ||
-                    vi.FileVersion != "0.0.7.0" ||
-                    vi.ProductVersion != "0.0.7")
+                    vi.FileVersion != "0.0.8.0" ||
+                    vi.ProductVersion != "0.0.8")
                 {
                     Console.Error.WriteLine("Win32 version resource missing or wrong: desc=" +
                         vi.FileDescription + " company=" + vi.CompanyName +

@@ -4,18 +4,24 @@ using System.IO;
 namespace StardewDesktopPet
 {
     /// <summary>
-    /// 键盘弹琴：把键盘上 26 个英文字母按 QWERTY 顺序映射到 assets/music 的 25 个音高。
+    /// 键盘弹琴：把键盘上 26 个英文字母按 QWERTY 顺序映射到 25 个音高。
     ///
     /// 顺序取标准打字顺序 QWERTYUIOP / ASDFGHJKL / ZXCVBNM（共 26 个字母），
     /// 前 25 个依次对应音高 0~24（C3~C5），第 26 个字母 M 循环回音高 0（与 Q 同音）。
-    /// 音符是 44032Hz 单声道 16-bit PCM，已由 build.bat 嵌入 exe（music_00.wav ~ music_24.wav）。
+    ///
+    /// 只嵌入一个基准音 music_base.wav（assets/music/flute.wav 解码后的 C4 单声道 PCM），
+    /// 25 个音高在运行时按 playback_rate = 2^((pitch-12)/12) 做线性插值变速生成并缓存：
+    /// pitch 12 = 原速（0.5s），pitch 0 = 半速低八度（1.0s），pitch 24 = 双倍速高八度（0.25s）。
     /// </summary>
     public static class MusicKeys
     {
         // QWERTY 打字顺序；索引 % PitchCount 得到音高，故 M(索引25) 回到 0。
         public const string QwertyOrder = "QWERTYUIOPASDFGHJKLZXCVBNM";
         public const int PitchCount = 25;
+        public const int BasePitch = 12; // 基准音对应的音高（C4 = 原速）
+        private const string BaseResourceName = "music_base.wav";
 
+        private static byte[] _baseWav;
         private static readonly byte[][] Clips = new byte[PitchCount][];
 
         /// <summary>
@@ -29,21 +35,17 @@ namespace StardewDesktopPet
             return idx % PitchCount;
         }
 
-        /// <summary>音高索引 → 嵌入资源名（0~24 → music_00.wav ~ music_24.wav）。</summary>
+        /// <summary>音高索引 → 逻辑资源名（0~24 → music_00.wav ~ music_24.wav），用作播放器缓存 key。</summary>
         public static string ResourceName(int pitch)
         {
             if (pitch < 0 || pitch >= PitchCount) return null;
             return "music_" + pitch.ToString("00") + ".wav";
         }
 
-        private static byte[] GetClip(int pitch)
+        private static byte[] GetBaseWav()
         {
-            if (pitch < 0 || pitch >= PitchCount) return null;
-            byte[] cached = Clips[pitch];
-            if (cached != null) return cached;
-
-            string name = ResourceName(pitch);
-            using (Stream s = typeof(MusicKeys).Assembly.GetManifestResourceStream(name))
+            if (_baseWav != null) return _baseWav;
+            using (Stream s = typeof(MusicKeys).Assembly.GetManifestResourceStream(BaseResourceName))
             {
                 if (s == null) return null;
                 using (MemoryStream ms = new MemoryStream())
@@ -51,9 +53,74 @@ namespace StardewDesktopPet
                     byte[] buf = new byte[8192];
                     int read;
                     while ((read = s.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, read);
-                    cached = ms.ToArray();
+                    _baseWav = ms.ToArray();
                 }
             }
+            return _baseWav;
+        }
+
+        /// <summary>变速公式：pitch 12 原速，每升 12 个半音速度翻倍、时长减半。纯函数供自检覆盖。</summary>
+        public static double PlaybackRate(int pitch)
+        {
+            return Math.Pow(2.0, (pitch - BasePitch) / 12.0);
+        }
+
+        private static short ReadSample(byte[] wav, int frame, int count)
+        {
+            if (frame < 0) frame = 0;
+            if (frame >= count) frame = count - 1;
+            return BitConverter.ToInt16(wav, 44 + frame * 2);
+        }
+
+        /// <summary>
+        /// 把基准 16-bit PCM WAV 变速到指定音高：输出帧数 = 基准帧数 / rate，
+        /// 每个输出样本在基准中按 pos = i*rate 线性插值，写回标准 44 字节 WAV 头。
+        /// 纯函数，供自检验证时长与格式。
+        /// </summary>
+        public static byte[] ResamplePitch(byte[] baseWav, int pitch)
+        {
+            if (baseWav == null || baseWav.Length < 48 || pitch < 0 || pitch >= PitchCount) return null;
+            int rate = BitConverter.ToInt32(baseWav, 24);
+            int dataSize = BitConverter.ToInt32(baseWav, 40);
+            if (rate <= 0 || dataSize < 2) return null;
+            int baseFrames = dataSize / 2;
+
+            double speed = PlaybackRate(pitch);
+            int outFrames = Math.Max(1, (int)Math.Round(baseFrames / speed));
+            int newData = outFrames * 2;
+            byte[] outWav = new byte[44 + newData];
+            Array.Copy(baseWav, 0, outWav, 0, 44);
+            byte[] riffSize = BitConverter.GetBytes(36 + newData);
+            Array.Copy(riffSize, 0, outWav, 4, 4);
+            byte[] dataSizeBytes = BitConverter.GetBytes(newData);
+            Array.Copy(dataSizeBytes, 0, outWav, 40, 4);
+
+            for (int i = 0; i < outFrames; i++)
+            {
+                double pos = i * speed;
+                int i0 = (int)pos;
+                double frac = pos - i0;
+                short a = ReadSample(baseWav, i0, baseFrames);
+                short b = ReadSample(baseWav, i0 + 1, baseFrames);
+                double v = a + (b - a) * frac;
+                int s = (int)Math.Round(v);
+                if (s > short.MaxValue) s = short.MaxValue;
+                if (s < short.MinValue) s = short.MinValue;
+                outWav[44 + i * 2] = (byte)s;
+                outWav[45 + i * 2] = (byte)(s >> 8);
+            }
+            return outWav;
+        }
+
+        private static byte[] GetClip(int pitch)
+        {
+            if (pitch < 0 || pitch >= PitchCount) return null;
+            byte[] cached = Clips[pitch];
+            if (cached != null) return cached;
+            byte[] baseWav = GetBaseWav();
+            if (baseWav == null) return null;
+            cached = ResamplePitch(baseWav, pitch);
+            if (cached == null) return null;
             Clips[pitch] = cached;
             return cached;
         }
@@ -69,11 +136,10 @@ namespace StardewDesktopPet
             return SoundEngine.Play(wav, ResourceName(pitch), true);
         }
 
-        /// <summary>自检：26 个字母映射覆盖全部 25 个音高，且 25 个嵌入音符是标准 PCM。</summary>
+        /// <summary>自检：26 个字母映射覆盖全部 25 个音高，基准合法，25 个变速结果时长/格式正确。</summary>
         public static bool ValidateAll(out string badReason)
         {
             badReason = null;
-            // 26 个字母必须全部映射成功，且只有 M 与 Q 重复（都落到 0）。
             int[] hits = new int[PitchCount];
             for (int i = 0; i < QwertyOrder.Length; i++)
             {
@@ -100,22 +166,46 @@ namespace StardewDesktopPet
                 badReason = "keyboard mapping wrong";
                 return false;
             }
+            if (Math.Abs(PlaybackRate(0) - 0.5) > 0.0001 ||
+                Math.Abs(PlaybackRate(12) - 1.0) > 0.0001 ||
+                Math.Abs(PlaybackRate(24) - 2.0) > 0.0001)
+            {
+                badReason = "playback rate wrong";
+                return false;
+            }
 
+            byte[] baseWav = GetBaseWav();
+            if (baseWav == null || baseWav.Length < 48 ||
+                baseWav[0] != (byte)'R' || baseWav[1] != (byte)'I' || baseWav[2] != (byte)'F' || baseWav[3] != (byte)'F' ||
+                baseWav[8] != (byte)'W' || baseWav[9] != (byte)'A' || baseWav[10] != (byte)'V' || baseWav[11] != (byte)'E' ||
+                BitConverter.ToInt16(baseWav, 20) != 1 ||
+                BitConverter.ToInt16(baseWav, 22) != 1 ||
+                BitConverter.ToInt16(baseWav, 34) != 16 ||
+                BitConverter.ToInt32(baseWav, 24) <= 0 ||
+                BitConverter.ToInt32(baseWav, 40) < 2000 ||
+                BitConverter.ToInt32(baseWav, 40) + 44 != baseWav.Length)
+            {
+                badReason = "base tone invalid PCM";
+                return false;
+            }
+            int baseMs = SoundEngine.GetDurationMs(baseWav);
             for (int p = 0; p < PitchCount; p++)
             {
-                byte[] d = GetClip(p);
+                byte[] d = ResamplePitch(baseWav, p);
                 if (d == null || d.Length < 48 ||
-                    d[0] != (byte)'R' || d[1] != (byte)'I' || d[2] != (byte)'F' || d[3] != (byte)'F' ||
-                    d[8] != (byte)'W' || d[9] != (byte)'A' || d[10] != (byte)'V' || d[11] != (byte)'E' ||
-                    BitConverter.ToInt16(d, 20) != 1 ||       // PCM
-                    BitConverter.ToInt16(d, 22) != 1 ||       // mono
-                    BitConverter.ToInt16(d, 34) != 16 ||      // 16 bit
-                    BitConverter.ToInt32(d, 24) <= 0 ||
-                    BitConverter.ToInt32(d, 40) < 2000 ||
-                    BitConverter.ToInt32(d, 40) + 44 != d.Length ||
-                    SoundEngine.GetDurationMs(d) < 100)
+                    BitConverter.ToInt16(d, 20) != 1 ||
+                    BitConverter.ToInt16(d, 22) != 1 ||
+                    BitConverter.ToInt16(d, 34) != 16 ||
+                    BitConverter.ToInt32(d, 40) + 44 != d.Length)
                 {
                     badReason = ResourceName(p) + " (invalid PCM)";
+                    return false;
+                }
+                int expected = (int)Math.Round(baseMs / PlaybackRate(p));
+                int actual = SoundEngine.GetDurationMs(d);
+                if (Math.Abs(actual - expected) > 2)
+                {
+                    badReason = ResourceName(p) + " (duration " + actual + " != " + expected + ")";
                     return false;
                 }
             }
