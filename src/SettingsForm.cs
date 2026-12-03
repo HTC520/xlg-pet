@@ -18,7 +18,7 @@ namespace StardewDesktopPet
             ShowInTaskbar = false;
             // 层级由 PetWindow 统一管理（跟随置顶设置 / 全屏游戏让位）。
             TopMost = false;
-            Size = new Size(380, 592);
+            Size = new Size(380, 676);
             BackColor = ColorTranslator.FromHtml("#FCD89D");
             DoubleBuffered = true;
 
@@ -218,6 +218,39 @@ namespace StardewDesktopPet
                     MessageBox.Show("设置开机自启快捷方式失败。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             };
+            y += 36;
+
+            // MIDI 演奏：导入曲子 + 三种模式（普通弹琴 / 自动播放 / 跟随按键）。
+            AddLabel("🎼 MIDI 演奏：", 20, y);
+            Button btnImport = new Button
+            {
+                Text = "📂 导入 MIDI 文件…",
+                Location = new Point(120, y - 4),
+                Size = new Size(148, 28),
+                Font = new Font("Microsoft YaHei", 9f),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = ColorTranslator.FromHtml("#FBE7C6"),
+                ForeColor = ColorTranslator.FromHtml("#4A220A"),
+                Cursor = Cursors.Hand
+            };
+            btnImport.FlatAppearance.BorderColor = ColorTranslator.FromHtml("#D96B43");
+            btnImport.Click += (s, e) => _ownerPet.ImportMidi();
+            Controls.Add(btnImport);
+            y += 34;
+
+            ComboBox cmbMidiMode = new ComboBox
+            {
+                Location = new Point(38, y - 4),
+                Size = new Size(310, 26),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Microsoft YaHei", 9f)
+            };
+            cmbMidiMode.Items.Add("🎹 普通键盘弹琴（A~Z 各弹一个音）");
+            cmbMidiMode.Items.Add("▶ 自动播放导入的曲子");
+            cmbMidiMode.Items.Add("🎤 跟随按键演奏（敲一下弹一个音，像你在弹）");
+            cmbMidiMode.SelectedIndex = Math.Max(0, Math.Min(2, cfg.MidiMode));
+            cmbMidiMode.SelectedIndexChanged += (s, e) => _ownerPet.SetMidiMode(cmbMidiMode.SelectedIndex);
+            Controls.Add(cmbMidiMode);
         }
 
         private Label AddLabel(string text, int x, int y)

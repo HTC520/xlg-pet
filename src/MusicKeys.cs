@@ -125,15 +125,22 @@ namespace StardewDesktopPet
             return cached;
         }
 
+        /// <summary>按音高索引 0~24 播放一个音符（MIDI 演奏复用）。返回是否成功受理。</summary>
+        public static bool PlayPitch(int pitch)
+        {
+            if (pitch < 0 || pitch >= PitchCount) return false;
+            byte[] wav = GetClip(pitch);
+            if (wav == null || wav.Length < 44) return false;
+            // force=true：绕过「上一段还在响就跳过」的节流，保证每个音符都响。
+            return SoundEngine.Play(wav, ResourceName(pitch), true);
+        }
+
         /// <summary>按下一个字母键：找到对应音高并播放。返回是否成功受理。</summary>
         public static bool PlayLetter(char letter)
         {
             int pitch = LetterToPitch(letter);
             if (pitch < 0) return false;
-            byte[] wav = GetClip(pitch);
-            if (wav == null || wav.Length < 44) return false;
-            // force=true：绕过「上一段还在响就跳过」的节流，保证每次按键都有音。
-            return SoundEngine.Play(wav, ResourceName(pitch), true);
+            return PlayPitch(pitch);
         }
 
         /// <summary>自检：26 个字母映射覆盖全部 25 个音高，基准合法，25 个变速结果时长/格式正确。</summary>

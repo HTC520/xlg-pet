@@ -24,6 +24,10 @@ namespace StardewDesktopPet
         public bool KeyboardDanceEnabled { get; set; }
         // 键盘弹琴：按 A~Z 依次奏出 assets/music 的 25 个音高（M 循环回 0）。全屏/隐藏时自动静音。
         public bool MusicKeyboardEnabled { get; set; }
+        // MIDI 演奏模式：0=关闭（普通键盘弹琴），1=自动播放曲子，2=跟随按键（敲一下推进一个音符）。
+        public int MidiMode { get; set; }
+        // 记住的 MIDI 曲子文件名（复制到应用数据目录的 midi 子目录）；空表示尚未导入。
+        public string MidiFile { get; set; }
         // 定时自发声：每隔一段时间用宠物自己的叫声「喊一声」。基准分钟可在 5~240 之间
         // 自由设定（预设 15/25/45），实际间隔在基准 ±2 分钟随机；关闭后完全静默；
         // 没有专属素材的伙伴（兔子/熔炉）不会用复古音代替。
@@ -50,6 +54,8 @@ namespace StardewDesktopPet
             Volume = 100;
             KeyboardDanceEnabled = true;
             MusicKeyboardEnabled = true;
+            MidiMode = 0;
+            MidiFile = string.Empty;
             PeriodicVoiceEnabled = true;
             PeriodicVoiceMinutes = 25;
             FriendshipPoints = 50;
@@ -151,6 +157,14 @@ namespace StardewDesktopPet
                             bool mk;
                             if (bool.TryParse(val, out mk)) cfg.MusicKeyboardEnabled = mk;
                             break;
+                        case "MidiMode":
+                            int mm;
+                            if (int.TryParse(val, out mm) && mm >= 0 && mm <= 2) cfg.MidiMode = mm;
+                            break;
+                        case "MidiFile":
+                            // 只接文件名，防止配置里写入任意路径（实际文件固定在 midi 子目录）。
+                            cfg.MidiFile = Path.GetFileName(val);
+                            break;
                         case "PeriodicVoiceEnabled":
                             bool pv;
                             if (bool.TryParse(val, out pv)) cfg.PeriodicVoiceEnabled = pv;
@@ -205,6 +219,8 @@ namespace StardewDesktopPet
                 sb.AppendLine("Volume=" + Volume);
                 sb.AppendLine("KeyboardDanceEnabled=" + KeyboardDanceEnabled);
                 sb.AppendLine("MusicKeyboardEnabled=" + MusicKeyboardEnabled);
+                sb.AppendLine("MidiMode=" + MidiMode);
+                sb.AppendLine("MidiFile=" + MidiFile);
                 sb.AppendLine("PeriodicVoiceEnabled=" + PeriodicVoiceEnabled);
                 sb.AppendLine("PeriodicVoiceMinutes=" + PeriodicVoiceMinutes);
                 sb.AppendLine("FriendshipPoints=" + FriendshipPoints);

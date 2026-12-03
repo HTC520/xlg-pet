@@ -47,6 +47,12 @@ namespace StardewDesktopPet
         private readonly Timer _breakTimer;
         private readonly Timer _periodicVoiceTimer;
         private readonly Timer _zOrderTimer;
+        // MIDI 演奏：解析好的曲子 + 播放游标。Mode 0=普通弹琴/1=自动播放/2=跟随按键。
+        private MidiPlayer.Song _midiSong;
+        private int _midiIndex;       // 下一个要播放的音符下标
+        private int _midiAutoElapsed; // 自动播放已累计的毫秒
+        private ToolStripMenuItem _miMidiStatus;
+        private readonly Dictionary<int, ToolStripMenuItem> _midiModeMenuItems = new Dictionary<int, ToolStripMenuItem>();
         private readonly SpeechBubbleForm _bubble;
         // 按键提示已改为画在主画布上的浮动文字粒子：无木框、上飘、淡出，和睡觉的 Zzz 同一套表现。
         private readonly FoodOverlayForm _foodOverlay;
@@ -112,6 +118,9 @@ namespace StardewDesktopPet
             RetroAudio.Enabled = Config.SoundEnabled;
             PetVoice.Enabled = Config.AnimalVoiceEnabled;
             SoundEngine.Volume = Config.Volume;
+
+            // 重启后自动加载上次导入的 MIDI 曲子（只读解析，不自动播放；模式沿用配置）。
+            LoadRememberedMidi();
 
             _inputMonitor = new InputMonitor();
             _inputMonitor.Install();
@@ -538,6 +547,7 @@ namespace StardewDesktopPet
             }
 
             ProcessGlobalInput();
+            UpdateMidiAutoPlay();
             UpdatePhysicsAndAI();
             ProcessBites();
             UpdateParticles();
@@ -646,14 +656,17 @@ namespace StardewDesktopPet
 
         private void ProcessGlobalInput()
         {
-            // 键盘弹琴：无论其它输入是否存在都排空字母队列。全屏/隐藏/菜单打开时静音并丢弃，
-            // 只在真正弹琴时才加载音频，避免干扰游戏或泄露密码框内容（入队前已过滤）。
+            // 键盘弹琴 / MIDI 跟弹：无论其它输入是否存在都排空字母队列。全屏/隐藏/菜单打开时静音并丢弃，
+            // 只在真正演奏时才加载音频，避免干扰游戏或泄露密码框内容（入队前已过滤）。
             char musicLetter;
-            bool shouldPlay = Config.MusicKeyboardEnabled && Visible &&
-                              !_fullscreenYield && !_menuOpen;
+            bool canPlay = Visible && !_fullscreenYield && !_menuOpen;
+            bool followMode = Config.MidiMode == 2 && _midiSong != null;
+            bool pianoMode = Config.MidiMode == 0 && Config.MusicKeyboardEnabled;
             while (_inputMonitor.TryDequeueMusicKey(out musicLetter))
             {
-                if (shouldPlay) MusicKeys.PlayLetter(musicLetter);
+                if (!canPlay) continue;
+                if (followMode) AdvanceMidiByKey();       // 跟弹：任意字母键推进一个音符
+                else if (pianoMode) MusicKeys.PlayLetter(musicLetter); // 普通弹琴：字母→音高
             }
 
             int keys, lc, rc, mc, slot;
@@ -1285,6 +1298,120 @@ namespace StardewDesktopPet
             _inputMonitor.ClearMusicKeys();
         }
 
+        // MIDI 曲子固定存放在应用数据目录的 midi 子目录；配置里只记文件名。
+        internal static string GetMidiDir()
+        {
+            string dir = Path.Combine(PetConfig.GetAppDataDir(), "midi");
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            return dir;
+        }
+
+        /// <summary>重启后加载记住的曲子；解析失败时静默丢弃（不影响启动）。</summary>
+        private void LoadRememberedMidi()
+        {
+            if (string.IsNullOrEmpty(Config.MidiFile)) return;
+            try
+            {
+                string path = Path.Combine(GetMidiDir(), Config.MidiFile);
+                if (!File.Exists(path)) { Config.MidiFile = string.Empty; return; }
+                string error;
+                MidiPlayer.Song song = MidiPlayer.Parse(File.ReadAllBytes(path), out error);
+                if (song == null) { Config.MidiFile = string.Empty; return; }
+                _midiSong = song;
+                _midiIndex = 0;
+                _midiAutoElapsed = 0;
+            }
+            catch
+            {
+                Config.MidiFile = string.Empty;
+            }
+        }
+
+        /// <summary>托盘菜单「导入 MIDI 文件」：选文件 → 校验 → 复制到应用数据目录 → 记住并加载。</summary>
+        public void ImportMidi()
+        {
+            OpenFileDialog dlg = new OpenFileDialog();
+            dlg.Title = "导入 MIDI 曲子";
+            dlg.Filter = "MIDI 文件 (*.mid;*.midi)|*.mid;*.midi|所有文件 (*.*)|*.*";
+            dlg.CheckFileExists = true;
+            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                byte[] data = File.ReadAllBytes(dlg.FileName);
+                string error;
+                MidiPlayer.Song song = MidiPlayer.Parse(data, out error);
+                if (song == null)
+                {
+                    MessageBox.Show(this, "无法导入：「" + error + "」", "MIDI 导入失败",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                // 用固定安全文件名存储，避免原文件名里的特殊字符/路径问题。
+                string storedName = "song.mid";
+                File.WriteAllBytes(Path.Combine(GetMidiDir(), storedName), data);
+                Config.MidiFile = storedName;
+                _midiSong = song;
+                _midiIndex = 0;
+                _midiAutoElapsed = 0;
+                // 导入后默认进入自动播放，让用户立刻听到效果。
+                SetMidiMode(1);
+                ShowSpeech("🎼 已导入曲子，开始演奏~", 3200);
+            }
+            catch (Exception ex)
+            {
+                ErrorLog.Report("ImportMidi", ex);
+                MessageBox.Show(this, "读取文件失败：" + ex.Message, "MIDI 导入失败",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        /// <summary>设置 MIDI 模式：0=普通弹琴，1=自动播放，2=跟随按键。曲子为空时只允许 0。</summary>
+        public void SetMidiMode(int mode)
+        {
+            if (mode < 0 || mode > 2) mode = 0;
+            if (mode != 0 && _midiSong == null) mode = 0;
+            Config.MidiMode = mode;
+            _midiIndex = 0;
+            _midiAutoElapsed = 0;
+            _inputMonitor.ClearMusicKeys();
+            Config.Save();
+            RefreshMenuChecks();
+        }
+
+        /// <summary>自动播放推进：由 20FPS 的 OnTick 驱动，按 tempo 到点就播下一个音符。</summary>
+        private void UpdateMidiAutoPlay()
+        {
+            if (Config.MidiMode != 1 || _midiSong == null) return;
+            if (!Visible || _fullscreenYield || _menuOpen) return; // 全屏/隐藏/菜单时暂停，不累计时间
+            _midiAutoElapsed += _tickTimer.Interval;
+            while (_midiIndex < _midiSong.Notes.Length &&
+                   _midiAutoElapsed >= MidiPlayer.NoteStartMs(_midiSong, _midiIndex))
+            {
+                MidiPlayer.Note note = _midiSong.Notes[_midiIndex];
+                MusicKeys.PlayPitch(note.Pitch);
+                _midiIndex++;
+            }
+            if (_midiIndex >= _midiSong.Notes.Length)
+            {
+                // 播完一遍后回到普通弹琴，避免空转；想再听可重新点自动播放。
+                SetMidiMode(0);
+            }
+        }
+
+        /// <summary>跟随按键推进：每个字母键放出曲子的下一个音符（键盘动作即是演奏动作）。</summary>
+        private void AdvanceMidiByKey()
+        {
+            if (_midiSong == null || _midiIndex >= _midiSong.Notes.Length) return;
+            MidiPlayer.Note note = _midiSong.Notes[_midiIndex];
+            MusicKeys.PlayPitch(note.Pitch);
+            _midiIndex++;
+            if (_midiIndex >= _midiSong.Notes.Length)
+            {
+                SpawnParticle(EmoteType.Music);
+                SetMidiMode(0);
+            }
+        }
+
         // 定时自发声开关：只负责定时器启停，不改宠物状态、不动其它音效开关。
         public void SetPeriodicVoiceEnabled(bool enabled)
         {
@@ -1904,6 +2031,24 @@ namespace StardewDesktopPet
             menu.Items.Add(miMusic);
             _miMusicKeyboard = miMusic;
 
+            // MIDI 演奏：导入曲子 → 自动播放 / 跟随按键（假装是自己在演奏）。
+            ToolStripMenuItem midiMenu = new ToolStripMenuItem("🎼 MIDI 演奏");
+            midiMenu.DropDownItems.Add("📂 导入 MIDI 文件…", null, (s, e) => ImportMidi());
+            midiMenu.DropDownItems.Add(new ToolStripSeparator());
+            foreach (int mode in new[] { 0, 1, 2 })
+            {
+                int captured = mode;
+                string label = mode == 0 ? "🎹 普通键盘弹琴" :
+                               mode == 1 ? "▶ 自动播放曲子" : "🎤 跟随按键演奏（假装你在弹）";
+                ToolStripMenuItem mi = new ToolStripMenuItem(label, null, (s, e) => SetMidiMode(captured));
+                _midiModeMenuItems[mode] = mi;
+                midiMenu.DropDownItems.Add(mi);
+            }
+            _miMidiStatus = new ToolStripMenuItem("（未导入曲子）") { Enabled = false };
+            midiMenu.DropDownItems.Add(new ToolStripSeparator());
+            midiMenu.DropDownItems.Add(_miMidiStatus);
+            menu.Items.Add(midiMenu);
+
             _miPeriodicVoice = new ToolStripMenuItem("🎵 定时自发声（用自己的声音）", null, (s, e) =>
             {
                 SetPeriodicVoiceEnabled(!Config.PeriodicVoiceEnabled);
@@ -1987,6 +2132,12 @@ namespace StardewDesktopPet
             _miKeyboardDance.Checked = Config.KeyboardDanceEnabled;
             _miPeriodicVoice.Checked = Config.PeriodicVoiceEnabled;
             _miMusicKeyboard.Checked = Config.MusicKeyboardEnabled;
+            foreach (var kv in _midiModeMenuItems) kv.Value.Checked = (kv.Key == Config.MidiMode);
+            if (_miMidiStatus != null)
+            {
+                _miMidiStatus.Text = _midiSong == null ? "（未导入曲子）" :
+                    string.Format("已导入：{0} 个音符，约 {1} 秒", _midiSong.Notes.Length, _midiSong.DurationMs / 1000);
+            }
             bool presetMatched = false;
             foreach (var kv in _periodicVoiceMenuItems)
             {
