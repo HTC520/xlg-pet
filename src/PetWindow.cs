@@ -646,6 +646,16 @@ namespace StardewDesktopPet
 
         private void ProcessGlobalInput()
         {
+            // 键盘弹琴：无论其它输入是否存在都排空字母队列。全屏/隐藏/菜单打开时静音并丢弃，
+            // 只在真正弹琴时才加载音频，避免干扰游戏或泄露密码框内容（入队前已过滤）。
+            char musicLetter;
+            bool shouldPlay = Config.MusicKeyboardEnabled && Visible &&
+                              !_fullscreenYield && !_menuOpen;
+            while (_inputMonitor.TryDequeueMusicKey(out musicLetter))
+            {
+                if (shouldPlay) MusicKeys.PlayLetter(musicLetter);
+            }
+
             int keys, lc, rc, mc, slot;
             string typedText;
             if (!_inputMonitor.ConsumePending(out keys, out lc, out rc, out mc, out slot, out typedText))
@@ -1269,6 +1279,12 @@ namespace StardewDesktopPet
             Config.Save();
         }
 
+        /// <summary>关闭弹琴时丢弃还没播放的按键，避免关掉后仍补响一串音符。</summary>
+        public void ClearMusicQueue()
+        {
+            _inputMonitor.ClearMusicKeys();
+        }
+
         // 定时自发声开关：只负责定时器启停，不改宠物状态、不动其它音效开关。
         public void SetPeriodicVoiceEnabled(bool enabled)
         {
@@ -1739,6 +1755,7 @@ namespace StardewDesktopPet
         private ToolStripMenuItem _miVoice;
         private ToolStripMenuItem _miKeyboardDance;
         private ToolStripMenuItem _miPeriodicVoice;
+        private ToolStripMenuItem _miMusicKeyboard;
         private ToolStripMenuItem _miPeriodicVoiceCustom;
         private ToolStripMenuItem _miToggleVisible;
         private readonly Dictionary<int, ToolStripMenuItem> _volumeMenuItems = new Dictionary<int, ToolStripMenuItem>();
@@ -1878,6 +1895,15 @@ namespace StardewDesktopPet
             });
             menu.Items.Add(miVoiceTest);
 
+            ToolStripMenuItem miMusic = new ToolStripMenuItem("🎹 键盘弹琴（A~Z 奏出 25 个音高，M 回到 0）", null, (s, e) =>
+            {
+                Config.MusicKeyboardEnabled = !Config.MusicKeyboardEnabled;
+                Config.Save();
+                if (!Config.MusicKeyboardEnabled) _inputMonitor.ClearMusicKeys();
+            });
+            menu.Items.Add(miMusic);
+            _miMusicKeyboard = miMusic;
+
             _miPeriodicVoice = new ToolStripMenuItem("🎵 定时自发声（用自己的声音）", null, (s, e) =>
             {
                 SetPeriodicVoiceEnabled(!Config.PeriodicVoiceEnabled);
@@ -1960,6 +1986,7 @@ namespace StardewDesktopPet
             _miVoice.Checked = Config.AnimalVoiceEnabled;
             _miKeyboardDance.Checked = Config.KeyboardDanceEnabled;
             _miPeriodicVoice.Checked = Config.PeriodicVoiceEnabled;
+            _miMusicKeyboard.Checked = Config.MusicKeyboardEnabled;
             bool presetMatched = false;
             foreach (var kv in _periodicVoiceMenuItems)
             {

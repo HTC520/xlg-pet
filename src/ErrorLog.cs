@@ -55,7 +55,7 @@ namespace StardewDesktopPet
         }
 
         // 旧版没有 AssemblyVersion（永远是 0.0.0.0），只能用 exe 生成时间区分版本；
-        // 现在虽然已有 0.0.6.0，仍保留生成时间以便区分同版本号的重新构建。
+        // 现在虽然已有 0.0.7.0，仍保留生成时间以便区分同版本号的重新构建。
         private static string Build
         {
             get

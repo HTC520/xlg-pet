@@ -22,6 +22,8 @@ namespace StardewDesktopPet
         // 所有音效（真实叫声 + 复古程序音）的统一音量，0~100。
         public int Volume { get; set; }
         public bool KeyboardDanceEnabled { get; set; }
+        // 键盘弹琴：按 A~Z 依次奏出 assets/music 的 25 个音高（M 循环回 0）。全屏/隐藏时自动静音。
+        public bool MusicKeyboardEnabled { get; set; }
         // 定时自发声：每隔一段时间用宠物自己的叫声「喊一声」。基准分钟可在 5~240 之间
         // 自由设定（预设 15/25/45），实际间隔在基准 ±2 分钟随机；关闭后完全静默；
         // 没有专属素材的伙伴（兔子/熔炉）不会用复古音代替。
@@ -47,6 +49,7 @@ namespace StardewDesktopPet
             AnimalVoiceEnabled = true;
             Volume = 100;
             KeyboardDanceEnabled = true;
+            MusicKeyboardEnabled = true;
             PeriodicVoiceEnabled = true;
             PeriodicVoiceMinutes = 25;
             FriendshipPoints = 50;
@@ -144,6 +147,10 @@ namespace StardewDesktopPet
                             bool kd;
                             if (bool.TryParse(val, out kd)) cfg.KeyboardDanceEnabled = kd;
                             break;
+                        case "MusicKeyboardEnabled":
+                            bool mk;
+                            if (bool.TryParse(val, out mk)) cfg.MusicKeyboardEnabled = mk;
+                            break;
                         case "PeriodicVoiceEnabled":
                             bool pv;
                             if (bool.TryParse(val, out pv)) cfg.PeriodicVoiceEnabled = pv;
@@ -197,6 +204,7 @@ namespace StardewDesktopPet
                 sb.AppendLine("AnimalVoiceEnabled=" + AnimalVoiceEnabled);
                 sb.AppendLine("Volume=" + Volume);
                 sb.AppendLine("KeyboardDanceEnabled=" + KeyboardDanceEnabled);
+                sb.AppendLine("MusicKeyboardEnabled=" + MusicKeyboardEnabled);
                 sb.AppendLine("PeriodicVoiceEnabled=" + PeriodicVoiceEnabled);
                 sb.AppendLine("PeriodicVoiceMinutes=" + PeriodicVoiceMinutes);
                 sb.AppendLine("FriendshipPoints=" + FriendshipPoints);

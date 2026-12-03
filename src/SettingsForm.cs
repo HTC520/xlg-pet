@@ -18,7 +18,7 @@ namespace StardewDesktopPet
             ShowInTaskbar = false;
             // 层级由 PetWindow 统一管理（跟随置顶设置 / 全屏游戏让位）。
             TopMost = false;
-            Size = new Size(380, 560);
+            Size = new Size(380, 592);
             BackColor = ColorTranslator.FromHtml("#FCD89D");
             DoubleBuffered = true;
 
@@ -122,6 +122,15 @@ namespace StardewDesktopPet
             {
                 cfg.KeyboardDanceEnabled = cbKbDance.Checked;
                 cfg.Save();
+            };
+            y += 30;
+
+            CheckBox cbMusic = AddCheck("键盘弹琴：A~Z 依次奏出 25 个音高（Q=C3 … N=C5，M 回到 C3）", cfg.MusicKeyboardEnabled, 22, y);
+            cbMusic.CheckedChanged += (s, e) =>
+            {
+                cfg.MusicKeyboardEnabled = cbMusic.Checked;
+                cfg.Save();
+                if (!cfg.MusicKeyboardEnabled) _ownerPet.ClearMusicQueue();
             };
             y += 30;
 

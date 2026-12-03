@@ -61,6 +61,27 @@ namespace StardewDesktopPet
         private readonly object _textLock = new object();
         private string _pendingText = string.Empty;
 
+        // 键盘弹琴：字母按键入队，由 PetWindow 的 tick 消费。绝不在低级钩子回调里加载/播放音频，
+        // 否则首次资源加载的几十毫秒会拖慢整个系统的键盘输入。
+        private readonly Queue<char> _musicKeys = new Queue<char>();
+        private readonly object _musicLock = new object();
+
+        /// <summary>取出一个待弹的字母；队列空时返回 false。纯出队，不改任何状态。</summary>
+        public bool TryDequeueMusicKey(out char letter)
+        {
+            lock (_musicLock)
+            {
+                if (_musicKeys.Count == 0) { letter = '\0'; return false; }
+                letter = _musicKeys.Dequeue();
+                return true;
+            }
+        }
+
+        public void ClearMusicKeys()
+        {
+            lock (_musicLock) { _musicKeys.Clear(); }
+        }
+
         public bool IsInstalled
         {
             get { return _kbHookId != IntPtr.Zero || _mouseHookId != IntPtr.Zero; }
@@ -216,7 +237,7 @@ namespace StardewDesktopPet
                             bool injected = (kbd.flags & LLKHF_INJECTED) != 0;
                             Interlocked.Increment(ref _pendingKeys);
                             _lastKeySlot = (int)(kbd.vkCode % 3);
-                            // 密码框 / 软件注入的按键：照常计入统计（不含内容），但不显示字符。
+                            // 密码框 / 软件注入的按键：照常计入统计（不含内容），但不显示字符、不弹琴。
                             if (ShouldRevealText(injected, GetFocusedStyle()))
                             {
                                 string text = KeyToText(kbd.vkCode);
@@ -227,6 +248,15 @@ namespace StardewDesktopPet
                                         _pendingText = _pendingText.Substring(_pendingText.Length - 6);
                                     }
                                     _pendingText += text;
+                                }
+                                // A~Z（虚拟键 0x41~0x5A）入队给弹琴功能；只入队英文字母本身。
+                                if (kbd.vkCode >= 0x41 && kbd.vkCode <= 0x5A)
+                                {
+                                    char letter = (char)(kbd.vkCode + 32);
+                                    lock (_musicLock)
+                                    {
+                                        if (_musicKeys.Count < 16) _musicKeys.Enqueue(letter);
+                                    }
                                 }
                             }
                         }

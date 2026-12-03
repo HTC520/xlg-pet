@@ -250,6 +250,13 @@ namespace StardewDesktopPet
                 Console.Error.WriteLine("Voice clip validation failed: " + badClip);
                 return false;
             }
+            // 键盘弹琴：26 字母按 QWERTY 顺序映射 25 个音高，M 循环回 0；25 段音符均可加载。
+            string badMusic;
+            if (!MusicKeys.ValidateAll(out badMusic) || !new PetConfig().MusicKeyboardEnabled)
+            {
+                Console.Error.WriteLine("Music keyboard validation failed: " + badMusic);
+                return false;
+            }
             if (PetVoice.AllClipNames.Length != 14 ||
                 PetVoice.GetClipName(PetType.Duck, true) != "sing_duck.wav" ||
                 PetVoice.GetClipName(PetType.Haley, true) != "sing_human_eat.wav" ||
@@ -650,8 +657,8 @@ namespace StardewDesktopPet
                     string.IsNullOrEmpty(vi.CompanyName) ||
                     string.IsNullOrEmpty(vi.ProductName) ||
                     string.IsNullOrEmpty(vi.LegalCopyright) ||
-                    vi.FileVersion != "0.0.6.0" ||
-                    vi.ProductVersion != "0.0.6")
+                    vi.FileVersion != "0.0.7.0" ||
+                    vi.ProductVersion != "0.0.7")
                 {
                     Console.Error.WriteLine("Win32 version resource missing or wrong: desc=" +
                         vi.FileDescription + " company=" + vi.CompanyName +
@@ -885,7 +892,7 @@ namespace StardewDesktopPet
                 if (PixelSprites.IsFoodEmote(em)) foodCount++;
             }
             Console.WriteLine(string.Format(
-                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + food click-hit + periodic voice (15/25/45 + custom, ±2min) + error log + screen-change recovery + password-field privacy + version resources + non-interrupting key input verified.",
+                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + food click-hit + periodic voice (15/25/45 + custom, ±2min) + keyboard piano (26 keys/25 pitches) + error log + screen-change recovery + password-field privacy + version resources + non-interrupting key input verified.",
                 petCount, animCount, emoteCount, foodCount));
             return 0;
         }
