@@ -671,8 +671,8 @@ namespace StardewDesktopPet
                     string.IsNullOrEmpty(vi.CompanyName) ||
                     string.IsNullOrEmpty(vi.ProductName) ||
                     string.IsNullOrEmpty(vi.LegalCopyright) ||
-                    vi.FileVersion != "0.0.9.0" ||
-                    vi.ProductVersion != "0.0.9")
+                    vi.FileVersion != "0.0.10.0" ||
+                    vi.ProductVersion != "0.0.10")
                 {
                     Console.Error.WriteLine("Win32 version resource missing or wrong: desc=" +
                         vi.FileDescription + " company=" + vi.CompanyName +
@@ -906,7 +906,7 @@ namespace StardewDesktopPet
                 if (PixelSprites.IsFoodEmote(em)) foodCount++;
             }
             Console.WriteLine(string.Format(
-                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + food click-hit + periodic voice (15/25/45 + custom, ±2min) + keyboard piano (26 keys/25 pitches) + MIDI import/auto/follow + error log + screen-change recovery + password-field privacy + version resources + non-interrupting key input verified.",
+                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + food click-hit + periodic voice (15/25/45 + custom, ±2min) + keyboard piano (26 keys/25 pitches) + MIDI import/auto/follow/melody-track + error log + screen-change recovery + password-field privacy + version resources + non-interrupting key input verified.",
                 petCount, animCount, emoteCount, foodCount));
             return 0;
         }

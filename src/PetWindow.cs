@@ -1313,18 +1313,30 @@ namespace StardewDesktopPet
             try
             {
                 string path = Path.Combine(GetMidiDir(), Config.MidiFile);
-                if (!File.Exists(path)) { Config.MidiFile = string.Empty; return; }
+                if (!File.Exists(path)) { ResetRememberedMidi(); return; }
                 string error;
                 MidiPlayer.Song song = MidiPlayer.Parse(File.ReadAllBytes(path), out error);
-                if (song == null) { Config.MidiFile = string.Empty; return; }
+                if (song == null) { ResetRememberedMidi(); return; }
                 _midiSong = song;
                 _midiIndex = 0;
                 _midiAutoElapsed = 0;
             }
             catch
             {
-                Config.MidiFile = string.Empty;
+                ResetRememberedMidi();
             }
+        }
+
+        /// <summary>记住的曲子不见了/坏了：清掉文件名和模式，避免残留 mode=2 让普通弹琴也静音。</summary>
+        private void ResetRememberedMidi()
+        {
+            Config.MidiFile = string.Empty;
+            Config.MidiMode = 0;
+            _midiSong = null;
+            _midiIndex = 0;
+            _midiAutoElapsed = 0;
+            if (_inputMonitor != null) _inputMonitor.ClearMusicKeys();
+            Config.Save();
         }
 
         /// <summary>托盘菜单「导入 MIDI 文件」：选文件 → 校验 → 复制到应用数据目录 → 记住并加载。</summary>
@@ -1353,9 +1365,10 @@ namespace StardewDesktopPet
                 _midiSong = song;
                 _midiIndex = 0;
                 _midiAutoElapsed = 0;
-                // 导入后默认进入自动播放，让用户立刻听到效果。
-                SetMidiMode(1);
-                ShowSpeech("🎼 已导入曲子，开始演奏~", 3200);
+                // 导入后默认进入跟随按键：每敲一下字母键放出下一个音符，
+                // 看起来就像用户本人在弹，而不是程序自己把曲子放完。
+                SetMidiMode(2);
+                ShowSpeech("🎼 已导入曲子，敲键盘跟我弹~", 3200);
             }
             catch (Exception ex)
             {
@@ -1369,7 +1382,11 @@ namespace StardewDesktopPet
         public void SetMidiMode(int mode)
         {
             if (mode < 0 || mode > 2) mode = 0;
-            if (mode != 0 && _midiSong == null) mode = 0;
+            if (mode != 0 && _midiSong == null)
+            {
+                mode = 0;
+                ShowSpeech("先导入一首曲子吧~", 2200);
+            }
             Config.MidiMode = mode;
             _midiIndex = 0;
             _midiAutoElapsed = 0;
@@ -1407,8 +1424,10 @@ namespace StardewDesktopPet
             _midiIndex++;
             if (_midiIndex >= _midiSong.Notes.Length)
             {
+                // 跟弹是「假装用户在演奏」，弹到末尾就从头再来；
+                // 想停下可随时在托盘菜单切回普通弹琴。
                 SpawnParticle(EmoteType.Music);
-                SetMidiMode(0);
+                _midiIndex = 0;
             }
         }
 

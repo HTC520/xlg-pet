@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 
 namespace StardewDesktopPet
 {
@@ -11,30 +12,51 @@ namespace StardewDesktopPet
     ///   2) 跟随按键：用户每敲一下任意字母键，就放出曲子的下一个音符，
     ///      配合已有的按键气泡，看起来像「是用户在演奏」。
     ///
-    /// 音高：MIDI note（0~127）整体平移到键盘弹琴的 25 个音高（0~24 = C3~C5）。
-    /// 平移量取「让曲子音高范围居中」的偏移，再做 0~24 截断，保证任意曲子都能弹。
+    /// 多音轨曲子（例如《天空之城》）会同时含有主旋律轨和伴奏轨，直接把所有音符混在一起
+    /// 会变成一堆高低乱跳的音。这里会挑出一条主旋律轨，再把过近的装饰音合并成一个音，
+    /// 最后把音高平移到键盘弹琴的 25 个音高（0~24 = C3~C5）。
     /// 播放复用 MusicKeys 的变速音符（同一个 flute 基准音），不引入新素材。
     /// </summary>
     public static class MidiPlayer
     {
-        /// <summary>一个音符：绝对 tick、原始 MIDI 音高、持续 tick、映射到 0~24 的键盘音高。</summary>
+        /// <summary>一个音符：绝对 tick、原始 MIDI 音高、持续 tick、力度、通道、归一化后的键盘音高。</summary>
         public sealed class Note
         {
             public int Tick;
             public int MidiPitch;
             public int DurationTicks;
+            public int Velocity;
+            public int Channel;
             public int Pitch; // 归一化后的 0~24 键盘音高
+        }
+
+        /// <summary>一个 tempo 变化点（tick, 微秒/四分音符）。</summary>
+        public sealed class TempoChange
+        {
+            public int Tick;
+            public int TempoUsPerQuarter;
         }
 
         /// <summary>一首解析好的曲子。</summary>
         public sealed class Song
         {
             public int TicksPerQuarter;      // division（每四分音符 tick 数）
-            public int TempoUsPerQuarter;    // 首个 tempo 事件（微秒/四分音符），默认 500000
+            public int TempoUsPerQuarter;    // 起始 tempo（微秒/四分音符），默认 500000
+            public TempoChange[] Tempos;     // 完整 tempo 变化表
+            public string TrackName;         // 选中的主旋律轨名称
             public Note[] Notes;             // 按 tick 升序
             public int TotalTicks;           // 最后一个音符结束 tick
             public int DurationMs;           // 曲子总时长（毫秒）
         }
+
+        private sealed class TrackInfo
+        {
+            public string Name;
+            public List<Note> Notes;
+            public int ChannelMask;
+        }
+
+        private const int DefaultTempo = 500000;
 
         // 读取大端整数
         private static int BE16(byte[] d, int p) { return (d[p] << 8) | d[p + 1]; }
@@ -57,13 +79,19 @@ namespace StardewDesktopPet
         }
 
         /// <summary>
-        /// 把 MIDI 音高平移到 0~24：让曲子的音高范围居中于 12，再截断。
+        /// 把 MIDI 音高折叠到 0~24：以曲子音高范围的中点为中心，
+        /// 按八度平移进 ±12 半音，再映射到 0~24。
+        /// 这样跨八度重复的旋律（星露谷这类单轨多八度曲子会大量出现）会落到同一键位，
+        /// 而不是像旧版那样直接截断成一片最低音 / 最高音。
         /// 纯函数，供自检覆盖上下边界。
         /// </summary>
         public static int NormalizePitch(int midiPitch, int midiMin, int midiMax)
         {
             int center = (midiMin + midiMax) / 2;
-            int p = midiPitch - center + 12;
+            int p = midiPitch - center;
+            while (p < -12) p += 12;
+            while (p > 12) p -= 12;
+            p += 12;
             if (p < 0) p = 0;
             if (p > MusicKeys.PitchCount - 1) p = MusicKeys.PitchCount - 1;
             return p;
@@ -103,9 +131,15 @@ namespace StardewDesktopPet
                 error = "MIDI 轨道/tick 划分非法";
                 return null;
             }
+            if (format > 1)
+            {
+                error = "不支持 MIDI format " + format + "（仅支持 0/1）";
+                return null;
+            }
 
-            int tempo = 500000; // 默认 120 BPM
-            var raw = new List<Note>(); // 未归一化的音符（Pitch 暂未填）
+            var tempos = new List<TempoChange>();
+            tempos.Add(new TempoChange { Tick = 0, TempoUsPerQuarter = DefaultTempo });
+            var tracks = new List<TrackInfo>();
             int pos = 8 + headerLen;
 
             for (int t = 0; t < ntrks; t++)
@@ -124,8 +158,12 @@ namespace StardewDesktopPet
                 int tick = 0;
                 int p = start;
                 int runningStatus = -1; // running status：省略 status 字节时复用上一条
-                // 每个通道+音高保存一个 note-on 的 tick 栈，用于配对 note-off
-                var open = new Dictionary<int, Stack<int>>();
+                // 每个通道+音高保存一个 note-on 的音符对象栈，note-off 直接回填时长。
+                var open = new Dictionary<int, Stack<Note>>();
+                var notes = new List<Note>();
+                string trackName = string.Empty;
+                int channelMask = 0;
+
                 while (p < end)
                 {
                     int vlq, used;
@@ -156,12 +194,24 @@ namespace StardewDesktopPet
                         if (!ReadVlq(data, p, end, out len, out used)) { error = "meta 长度非法"; return null; }
                         p += used;
                         if (p + len > end) { error = "meta 数据被截断"; return null; }
-                        if (metaType == 0x51 && len >= 3 && tick == 0)
+                        if (metaType == 0x51 && len >= 3)
                         {
-                            tempo = (data[p] << 16) | (data[p + 1] << 8) | data[p + 2];
-                            if (tempo <= 0) tempo = 500000;
+                            int us = (data[p] << 16) | (data[p + 1] << 8) | data[p + 2];
+                            if (us > 0)
+                            {
+                                TempoChange tc = new TempoChange { Tick = tick, TempoUsPerQuarter = us };
+                                // tick 0 处直接覆盖默认 tempo，避免 List.Sort 不稳定导致默认值胜出。
+                                if (tick == 0) tempos[0] = tc;
+                                else tempos.Add(tc);
+                            }
+                        }
+                        else if (metaType == 0x03)
+                        {
+                            trackName = DecodeTrackName(data, p, len);
                         }
                         p += len;
+                        // meta（FF）属于 System 类消息，按 MIDI 规范会取消 running status。
+                        runningStatus = -1;
                         if (metaType == 0x2F) break; // end of track
                         continue;
                     }
@@ -171,6 +221,7 @@ namespace StardewDesktopPet
                         if (!ReadVlq(data, p, end, out len, out used)) { error = "sysex 长度非法"; return null; }
                         p += used + len;
                         if (p > end) { error = "sysex 数据被截断"; return null; }
+                        runningStatus = -1; // SysEx 同样取消 running status
                         continue;
                     }
 
@@ -186,62 +237,79 @@ namespace StardewDesktopPet
                     {
                         // key 用「通道 + 音高」，不含 note on/off 状态位，确保能与 note-off 配对。
                         int key = ((status & 0x0F) << 8) | d1;
-                        Stack<int> st;
-                        if (!open.TryGetValue(key, out st)) { st = new Stack<int>(); open[key] = st; }
-                        st.Push(tick);
-                        var n = new Note();
+                        Note n = new Note();
                         n.Tick = tick;
                         n.MidiPitch = d1;
                         n.DurationTicks = division / 4; // 缺省时长，note-off 时覆盖
-                        raw.Add(n);
+                        n.Velocity = d2;
+                        n.Channel = status & 0x0F;
+                        Stack<Note> st;
+                        if (!open.TryGetValue(key, out st)) { st = new Stack<Note>(); open[key] = st; }
+                        st.Push(n);
+                        notes.Add(n);
+                        channelMask |= 1 << n.Channel;
                     }
                     else if (type == 0x80 || (type == 0x90 && d2 == 0)) // note off
                     {
                         int key = ((status & 0x0F) << 8) | d1;
-                        Stack<int> st;
+                        Stack<Note> st;
                         if (open.TryGetValue(key, out st) && st.Count > 0)
                         {
-                            int onTick = st.Pop();
-                            int dur = tick - onTick;
-                            if (dur < 1) dur = division / 4;
-                            // 找到对应的未定音符（同一 tick + 同一音高）补上时长
-                            for (int i = raw.Count - 1; i >= 0; i--)
-                            {
-                                if (raw[i].Tick == onTick && raw[i].MidiPitch == d1 && raw[i].DurationTicks == division / 4)
-                                {
-                                    raw[i].DurationTicks = dur;
-                                    break;
-                                }
-                            }
+                            Note n = st.Pop();
+                            int dur = tick - n.Tick;
+                            n.DurationTicks = dur < 1 ? Math.Max(1, division / 4) : dur;
                         }
                     }
                 }
+                tracks.Add(new TrackInfo { Name = trackName, Notes = notes, ChannelMask = channelMask });
                 pos = end;
             }
 
-            if (raw.Count == 0)
+            TrackInfo melody = PickMelodyTrack(tracks);
+            if (melody == null)
             {
                 error = "曲子里没有找到音符";
                 return null;
             }
-            raw.Sort(delegate(Note a, Note b)
+
+            // 混合轨里可能同时有旋律和鼓点：通道 9 是打击乐，直接丢掉，不要跟着弹成噪音。
+            var melodyNotes = new List<Note>();
+            foreach (Note n in melody.Notes) if (n.Channel != 9) melodyNotes.Add(n);
+            if (melodyNotes.Count == 0)
+            {
+                error = "曲子里没有可弹奏的音符";
+                return null;
+            }
+
+            // 把同一时刻附近的装饰音/和弦压缩成一个可弹奏的音符，
+            // 否则跟弹模式下用户要在几十毫秒内连敲好几个键，听感也像乱弹。
+            List<Note> picked = CollapseCloseNotes(melodyNotes, division);
+            if (picked.Count == 0)
+            {
+                error = "曲子里没有找到可弹奏的音符";
+                return null;
+            }
+            picked.Sort(delegate(Note a, Note b)
             {
                 if (a.Tick != b.Tick) return a.Tick.CompareTo(b.Tick);
                 return a.MidiPitch.CompareTo(b.MidiPitch);
             });
 
-            int midiMin = raw[0].MidiPitch, midiMax = raw[0].MidiPitch;
-            foreach (Note n in raw)
+            int midiMin = picked[0].MidiPitch, midiMax = picked[0].MidiPitch;
+            foreach (Note n in picked)
             {
                 if (n.MidiPitch < midiMin) midiMin = n.MidiPitch;
                 if (n.MidiPitch > midiMax) midiMax = n.MidiPitch;
             }
-            foreach (Note n in raw) n.Pitch = NormalizePitch(n.MidiPitch, midiMin, midiMax);
+            foreach (Note n in picked) n.Pitch = NormalizePitch(n.MidiPitch, midiMin, midiMax);
 
+            NormalizeTempos(tempos);
             var song = new Song();
             song.TicksPerQuarter = division;
-            song.TempoUsPerQuarter = tempo;
-            song.Notes = raw.ToArray();
+            song.TempoUsPerQuarter = tempos[0].TempoUsPerQuarter;
+            song.Tempos = tempos.ToArray();
+            song.TrackName = melody.Name;
+            song.Notes = picked.ToArray();
             int last = 0;
             foreach (Note n in song.Notes)
             {
@@ -253,11 +321,173 @@ namespace StardewDesktopPet
             return song;
         }
 
-        /// <summary>tick → 毫秒（按 tempo 换算）。纯函数。</summary>
+        private static string DecodeTrackName(byte[] data, int p, int len)
+        {
+            try
+            {
+                Encoding enc = Encoding.GetEncoding("GB18030");
+                return enc.GetString(data, p, len).TrimEnd('\0');
+            }
+            catch
+            {
+                return Encoding.Default.GetString(data, p, len).TrimEnd('\0');
+            }
+        }
+
+        private static void NormalizeTempos(List<TempoChange> list)
+        {
+            list.Sort(delegate(TempoChange a, TempoChange b) { return a.Tick.CompareTo(b.Tick); });
+            for (int i = list.Count - 1; i > 0; i--)
+            {
+                if (list[i].Tick == list[i - 1].Tick) list.RemoveAt(i - 1);
+            }
+            if (list.Count == 0) list.Add(new TempoChange { Tick = 0, TempoUsPerQuarter = DefaultTempo });
+        }
+
+        /// <summary>从多个音轨里挑主旋律：排除纯鼓轨和音符过少的轨，优先音区较高、重叠较少的轨。</summary>
+        private static TrackInfo PickMelodyTrack(List<TrackInfo> tracks)
+        {
+            var candidates = new List<TrackInfo>();
+            foreach (TrackInfo tr in tracks)
+            {
+                if (tr.Notes == null || tr.Notes.Count == 0) continue;
+                // 通道 9 是打击乐，鼓点不能当旋律弹。
+                if ((tr.ChannelMask & ~(1 << 9)) == 0) continue;
+                candidates.Add(tr);
+            }
+            if (candidates.Count == 0) return null;
+
+            int maxCount = 0;
+            foreach (TrackInfo tr in candidates) if (tr.Notes.Count > maxCount) maxCount = tr.Notes.Count;
+            int minCount = Math.Max(8, maxCount / 10);
+            var substantial = new List<TrackInfo>();
+            foreach (TrackInfo tr in candidates) if (tr.Notes.Count >= minCount) substantial.Add(tr);
+            if (substantial.Count > 0) candidates = substantial;
+
+            TrackInfo best = candidates[0];
+            double bestAvg = AveragePitch(best) + NameBonus(best.Name);
+            double bestOverlap = OverlapRatio(best);
+            int bestCount = best.Notes.Count;
+
+            for (int i = 1; i < candidates.Count; i++)
+            {
+                TrackInfo tr = candidates[i];
+                double avg = AveragePitch(tr) + NameBonus(tr.Name);
+                double overlap = OverlapRatio(tr);
+                bool better;
+                if (avg > bestAvg + 2)
+                {
+                    better = true;
+                }
+                else if (avg >= bestAvg - 2)
+                {
+                    // 音区接近时，重叠少（更像单声部旋律）或音符更多的轨更像主旋律。
+                    better = overlap < bestOverlap - 0.05 ||
+                             (Math.Abs(overlap - bestOverlap) <= 0.05 && tr.Notes.Count > bestCount);
+                }
+                else
+                {
+                    better = false;
+                }
+                if (better)
+                {
+                    best = tr; bestAvg = avg; bestOverlap = overlap; bestCount = tr.Notes.Count;
+                }
+            }
+            return best;
+        }
+
+        private static double AveragePitch(TrackInfo tr)
+        {
+            long sum = 0;
+            foreach (Note n in tr.Notes) sum += n.MidiPitch;
+            return (double)sum / tr.Notes.Count;
+        }
+
+        private static double OverlapRatio(TrackInfo tr)
+        {
+            var sorted = new List<Note>(tr.Notes);
+            sorted.Sort(delegate(Note a, Note b) { return a.Tick.CompareTo(b.Tick); });
+            int overlap = 0;
+            for (int i = 1; i < sorted.Count; i++)
+            {
+                if (sorted[i].Tick < sorted[i - 1].Tick + sorted[i - 1].DurationTicks) overlap++;
+            }
+            return (double)overlap / sorted.Count;
+        }
+
+        private static double NameBonus(string name)
+        {
+            string n = (name ?? string.Empty).ToLowerInvariant();
+            if (n.Contains("melody") || n.Contains("vocal") || n.Contains("piano") ||
+                n.Contains("旋律") || n.Contains("主音") || n.Contains("人声")) return 1.5;
+            if (n.Contains("bass") || n.Contains("drum") || n.Contains("伴奏") ||
+                n.Contains("低音") || n.Contains(" percussion")) return -1.5;
+            return 0;
+        }
+
+        /// <summary>把 start tick 间隔小于 division/3 的音符合并：保留更长、更响、更高的那个。</summary>
+        private static List<Note> CollapseCloseNotes(List<Note> notes, int division)
+        {
+            // division/3 对 480tick/四分音符的曲子约 1/12 音符，仍保留正常十六分音符；
+            // 对星露谷这种 division=220、音符极密的曲子能把 3300 个音符压到约 240 个可弹音符。
+            int gap = Math.Max(1, division / 3);
+            var sorted = new List<Note>(notes);
+            sorted.Sort(delegate(Note a, Note b)
+            {
+                if (a.Tick != b.Tick) return a.Tick.CompareTo(b.Tick);
+                return a.MidiPitch.CompareTo(b.MidiPitch);
+            });
+            var result = new List<Note>();
+            int i = 0;
+            while (i < sorted.Count)
+            {
+                int j = i + 1;
+                int lastTick = sorted[i].Tick;
+                // 用「与上一个音符的间隔」而不是「与组首的间隔」成链合并，
+                // 这样 5760/5818/5846 这种连续装饰音会被合成一个可弹的音。
+                while (j < sorted.Count && sorted[j].Tick - lastTick < gap)
+                {
+                    lastTick = sorted[j].Tick;
+                    j++;
+                }
+                Note pick = sorted[i];
+                for (int k = i + 1; k < j; k++)
+                {
+                    Note n = sorted[k];
+                    if (n.DurationTicks > pick.DurationTicks ||
+                        (n.DurationTicks == pick.DurationTicks && n.Velocity > pick.Velocity) ||
+                        (n.DurationTicks == pick.DurationTicks && n.Velocity == pick.Velocity && n.MidiPitch > pick.MidiPitch))
+                    {
+                        pick = n;
+                    }
+                }
+                result.Add(pick);
+                i = j;
+            }
+            return result;
+        }
+
+        /// <summary>tick → 毫秒（按 tempo 变化表换算）。纯函数。</summary>
         public static int TicksToMs(Song song, int ticks)
         {
-            if (song == null || song.TicksPerQuarter <= 0) return 0;
-            long us = (long)ticks * song.TempoUsPerQuarter / song.TicksPerQuarter;
+            if (song == null || song.TicksPerQuarter <= 0 || ticks <= 0) return 0;
+            long us = 0;
+            int prevTick = 0;
+            int tempo = song.TempoUsPerQuarter;
+            if (song.Tempos != null && song.Tempos.Length > 0)
+            {
+                for (int i = 0; i < song.Tempos.Length; i++)
+                {
+                    TempoChange tc = song.Tempos[i];
+                    if (tc.Tick <= prevTick) { tempo = tc.TempoUsPerQuarter; continue; }
+                    if (tc.Tick >= ticks) break;
+                    us += (long)(tc.Tick - prevTick) * tempo / song.TicksPerQuarter;
+                    prevTick = tc.Tick;
+                    tempo = tc.TempoUsPerQuarter;
+                }
+            }
+            us += (long)(ticks - prevTick) * tempo / song.TicksPerQuarter;
             long ms = us / 1000L;
             if (ms > int.MaxValue) ms = int.MaxValue;
             return (int)ms;
@@ -270,7 +500,67 @@ namespace StardewDesktopPet
             return TicksToMs(song, song.Notes[index].Tick);
         }
 
-        /// <summary>自检：用一段内嵌的最小 MIDI（120BPM，4 个音符）验证解析与音高映射。</summary>
+        // ---- 自检用到的最小 MIDI 构造工具 ----
+        private static byte[] Cat(params byte[][] parts)
+        {
+            int len = 0;
+            foreach (byte[] p in parts) len += p.Length;
+            byte[] result = new byte[len];
+            int pos = 0;
+            foreach (byte[] p in parts) { Buffer.BlockCopy(p, 0, result, pos, p.Length); pos += p.Length; }
+            return result;
+        }
+
+        private static byte[] U16(int v) { return new byte[] { (byte)(v >> 8), (byte)v }; }
+        private static byte[] U32(int v) { return new byte[] { (byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v }; }
+
+        private static byte[] Vlq(int v)
+        {
+            var bytes = new List<byte>();
+            bytes.Add((byte)(v & 0x7F));
+            v >>= 7;
+            while (v > 0) { bytes.Insert(0, (byte)((v & 0x7F) | 0x80)); v >>= 7; }
+            return bytes.ToArray();
+        }
+
+        private static byte[] Header(int format, int tracks, int division)
+        {
+            return Cat(Encoding.ASCII.GetBytes("MThd"), U32(6), U16(format), U16(tracks), U16(division));
+        }
+
+        private static byte[] Track(params byte[][] events)
+        {
+            byte[] body = Cat(events);
+            return Cat(Encoding.ASCII.GetBytes("MTrk"), U32(body.Length), body);
+        }
+
+        private static byte[] Tempo(int delta, int us)
+        {
+            return Cat(Vlq(delta), new byte[] { 0xFF, 0x51, 0x03, (byte)(us >> 16), (byte)(us >> 8), (byte)us });
+        }
+
+        private static byte[] TrackName(int delta, string name)
+        {
+            byte[] s = Encoding.UTF8.GetBytes(name);
+            return Cat(Vlq(delta), new byte[] { 0xFF, 0x03, (byte)s.Length }, s);
+        }
+
+        private static byte[] NoteOn(int delta, int pitch, int velocity)
+        {
+            return Cat(Vlq(delta), new byte[] { 0x90, (byte)pitch, (byte)velocity });
+        }
+
+        private static byte[] NoteOff(int delta, int pitch)
+        {
+            return Cat(Vlq(delta), new byte[] { 0x80, (byte)pitch, 0x00 });
+        }
+
+        private static byte[] EndTrack(int delta)
+        {
+            return Cat(Vlq(delta), new byte[] { 0xFF, 0x2F, 0x00 });
+        }
+
+        /// <summary>自检：最小单轨、多音轨旋律选择、过近装饰音合并、tempo 变化、损坏文件拒绝。</summary>
         public static bool Validate(out string reason)
         {
             reason = null;
@@ -313,8 +603,10 @@ namespace StardewDesktopPet
                 reason = "duration/tick wrong";
                 return false;
             }
-            // 音高居中映射：min=60/max=72 → center=66 → 60→6、72→18（都落在 0~24）。
-            if (s.Notes[0].Pitch != 6 || s.Notes[3].Pitch != 18)
+            // 音高折叠映射：min=60/max=72 → center=66 → 60→6、72→18。
+            // 高八度的 84 应折回 18，而不是截断成 24；低两个八度的 36 也应折回 6（与 60 同键位）。
+            if (s.Notes[0].Pitch != 6 || s.Notes[3].Pitch != 18 ||
+                NormalizePitch(84, 60, 72) != 18 || NormalizePitch(36, 60, 72) != 6)
             {
                 reason = "pitch normalize wrong";
                 return false;
@@ -324,15 +616,87 @@ namespace StardewDesktopPet
                 reason = "tick to ms wrong";
                 return false;
             }
+
+            // 多音轨：主旋律在高音区，伴奏在低音区；只能留下主旋律的 3 个音符。
+            byte[] multi = Cat(
+                Header(1, 3, 480),
+                Track(Tempo(0, 625000), EndTrack(0)),
+                Track(TrackName(0, "Piano"),
+                      NoteOn(0, 84, 80), NoteOff(240, 84),
+                      NoteOn(0, 86, 80), NoteOff(240, 86),
+                      NoteOn(0, 87, 80), NoteOff(240, 87),
+                      EndTrack(0)),
+                Track(TrackName(0, "Bass"),
+                      NoteOn(0, 48, 60), NoteOff(240, 48),
+                      NoteOn(0, 50, 60), NoteOff(240, 50),
+                      NoteOn(0, 52, 60), NoteOff(240, 52),
+                      EndTrack(0)));
+            Song s2 = Parse(multi, out error);
+            if (s2 == null) { reason = "multi-track parse: " + error; return false; }
+            if (s2.Notes.Length != 3 || s2.Notes[0].MidiPitch != 84 || s2.Notes[2].MidiPitch != 87)
+            {
+                reason = "melody track selection wrong";
+                return false;
+            }
+            if (s2.TempoUsPerQuarter != 625000 || TicksToMs(s2, 480) != 625)
+            {
+                reason = "multi-track tempo wrong";
+                return false;
+            }
+            if (s2.Notes[0].Pitch != 11 || s2.Notes[2].Pitch != 14)
+            {
+                reason = "melody pitch normalize wrong";
+                return false;
+            }
+
+            // 过近的装饰音成链合并：60/72/84 每次相隔 20 tick（< 80），保留更长的 84。
+            byte[] close = Cat(
+                Header(0, 1, 480),
+                Track(Tempo(0, 500000),
+                      NoteOn(0, 60, 80),
+                      NoteOn(20, 72, 80),
+                      NoteOn(20, 84, 80),
+                      NoteOff(80, 60),
+                      NoteOff(40, 72),
+                      NoteOff(40, 84),
+                      EndTrack(0)));
+            Song s3 = Parse(close, out error);
+            if (s3 == null) { reason = "close-note parse: " + error; return false; }
+            if (s3.Notes.Length != 1 || s3.Notes[0].MidiPitch != 84)
+            {
+                reason = "close-note collapse wrong";
+                return false;
+            }
+
+            // tempo 变化：0 tick 为 500000，240 tick 起改为 400000。
+            byte[] tempoChange = Cat(
+                Header(0, 1, 480),
+                Track(Tempo(0, 500000),
+                      NoteOn(0, 60, 80),
+                      Tempo(240, 400000),
+                      NoteOff(240, 60),
+                      EndTrack(0)));
+            Song s4 = Parse(tempoChange, out error);
+            if (s4 == null) { reason = "tempo-change parse: " + error; return false; }
+            if (TicksToMs(s4, 480) != 450)
+            {
+                reason = "tempo-change ms wrong: " + TicksToMs(s4, 480);
+                return false;
+            }
+
             // 音高映射边界：任意 MIDI 音高都落在 0~24
             for (int m = 0; m <= 127; m++)
             {
                 int p = NormalizePitch(m, 0, 127);
                 if (p < 0 || p >= MusicKeys.PitchCount) { reason = "pitch out of range"; return false; }
             }
-            // 损坏文件必须被拒绝
+            // 损坏文件与 format 2 必须被拒绝
             string badError;
             if (Parse(new byte[] { 1, 2, 3 }, out badError) != null) { reason = "bad file accepted"; return false; }
+            byte[] format2 = Cat(
+                Header(2, 1, 480),
+                Track(Tempo(0, 500000), EndTrack(0)));
+            if (Parse(format2, out badError) != null) { reason = "format 2 accepted"; return false; }
             return true;
         }
     }
