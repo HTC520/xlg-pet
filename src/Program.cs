@@ -26,6 +26,9 @@ namespace StardewDesktopPet
                 return RunSelfTest();
             }
 
+            // 双击 .mid 打开时，Windows 把文件路径作为命令行参数传进来。
+            string midiPath = FindMidiPathArg(args);
+
             // 全局异常处理：UI 线程异常记录后继续运行，致命异常记录并提示日志位置。
             try
             {
@@ -42,14 +45,44 @@ namespace StardewDesktopPet
             {
                 if (!createdNew)
                 {
+                    // 桌宠已在托盘常驻：第二个进程直接退出的话文件就打不开了。
+                    // 把曲子投递到信箱，运行中的实例会在 tick 里取走并按设定方式演奏。
+                    if (midiPath != null)
+                    {
+                        try { PetWindow.DropMidiOpenRequest(midiPath); }
+                        catch (Exception ex) { ErrorLog.Report("MidiOpenRequest", ex); }
+                    }
                     return 0;
                 }
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new PetWindow());
+                // 首个实例：把启动参数交给窗口，显示后直接导入演奏。
+                Application.Run(new PetWindow(midiPath));
                 return 0;
             }
+        }
+
+        /// <summary>从命令行参数里找出第一个存在的 .mid/.midi 路径（双击文件关联时由 Windows 传入）。</summary>
+        internal static string FindMidiPathArg(string[] args)
+        {
+            if (args == null) return null;
+            foreach (string arg in args)
+            {
+                if (string.IsNullOrEmpty(arg)) continue;
+                string path = arg.Trim('"');
+                string ext = Path.GetExtension(path);
+                if (!string.Equals(ext, ".mid", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(ext, ".midi", StringComparison.OrdinalIgnoreCase)) continue;
+                if (File.Exists(path)) return Path.GetFullPath(path);
+            }
+            return null;
+        }
+
+        /// <summary>文件关联的 open 命令（注册表写入与自检共用）。</summary>
+        internal static string BuildMidiOpenCommand(string exePath)
+        {
+            return "\"" + exePath + "\" \"%1\"";
         }
 
         private static bool FramesDiffer(Bitmap a, Bitmap b)
@@ -290,6 +323,16 @@ namespace StardewDesktopPet
             if (midiCfg.MidiMode != 0 || midiCfg.MidiFile == null)
             {
                 Console.Error.WriteLine("MIDI config validation failed.");
+                return false;
+            }
+            // 双击 .mid 打开：命令行路径解析（大小写扩展名 / 引号 / 非 MIDI 参数 / 不存在文件）。
+            if (FindMidiPathArg(null) != null ||
+                FindMidiPathArg(new[] { "--self-test" }) != null ||
+                FindMidiPathArg(new[] { "\"C:\\nope.MID\"" }) != null ||
+                !string.Equals(BuildMidiOpenCommand("C:\\pet dir\\StardewPet.exe"),
+                    "\"C:\\pet dir\\StardewPet.exe\" \"%1\"", StringComparison.Ordinal))
+            {
+                Console.Error.WriteLine("MIDI file-open argument validation failed.");
                 return false;
             }
             if (PetVoice.AllClipNames.Length != 14 ||
@@ -692,8 +735,8 @@ namespace StardewDesktopPet
                     string.IsNullOrEmpty(vi.CompanyName) ||
                     string.IsNullOrEmpty(vi.ProductName) ||
                     string.IsNullOrEmpty(vi.LegalCopyright) ||
-                    vi.FileVersion != "0.0.11.0" ||
-                    vi.ProductVersion != "0.0.11")
+                    vi.FileVersion != "0.0.12.0" ||
+                    vi.ProductVersion != "0.0.12")
                 {
                     Console.Error.WriteLine("Win32 version resource missing or wrong: desc=" +
                         vi.FileDescription + " company=" + vi.CompanyName +
@@ -927,7 +970,7 @@ namespace StardewDesktopPet
                 if (PixelSprites.IsFoodEmote(em)) foodCount++;
             }
             Console.WriteLine(string.Format(
-                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + food click-hit + periodic voice (15/25/45 + custom, ±2min) + keyboard piano (26 keys/25 pitches, piano/flute timbre switch) + MIDI import/auto(follow-loop)/follow/melody-track/full-events/GM-synth/chord-preserving fallback mixer + instrument/mode memory + error log + screen-change recovery + password-field privacy + version resources + non-interrupting key input verified.",
+                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + food click-hit + periodic voice (15/25/45 + custom, ±2min) + keyboard piano (26 keys/25 pitches, piano/flute timbre switch) + MIDI import/auto(follow-loop)/follow/melody-track/full-events/GM-synth/chord-preserving fallback mixer + instrument/mode memory + double-click .mid open + file association + error log + screen-change recovery + password-field privacy + version resources + non-interrupting key input verified.",
                 petCount, animCount, emoteCount, foodCount));
             return 0;
         }

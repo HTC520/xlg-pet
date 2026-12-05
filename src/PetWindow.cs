@@ -118,8 +118,13 @@ namespace StardewDesktopPet
         private const int CanvasPadBottom = 10;
 
 
-        public PetWindow()
+        private string _startupMidiPath;           // 双击 .mid 启动时传入的路径（OnShown 后导入演奏）
+        private long _lastMidiRequestStamp;        // 信箱文件时间戳，避免同一请求重复处理
+        private ToolStripMenuItem _miMidiAssoc;    // 托盘「关联 .mid 文件」菜单项
+
+        public PetWindow(string startupMidiPath = null)
         {
+            _startupMidiPath = startupMidiPath;
             // 应用图标用杨桃；托盘小图标仍由 UpdateTrayIcon() 按当前宠物生成。
             _appIcon = LoadAppIcon();
             if (_appIcon != null) Icon = _appIcon;
@@ -344,6 +349,21 @@ namespace StardewDesktopPet
             ApplyZOrderToAll();
             LayeredWindowHelper.SetClickThrough(Handle, Config.ClickThrough);
             RenderFrame();
+            if (!string.IsNullOrEmpty(_startupMidiPath))
+            {
+                // 双击 .mid 启动：导入并按配置里设定的模式演奏；成功时覆盖默认问候语。
+                string path = _startupMidiPath;
+                _startupMidiPath = null;
+                try
+                {
+                    ImportMidiDataAndPlay(File.ReadAllBytes(path), "双击打开的曲子");
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    ErrorLog.Report("StartupMidiOpen", ex);
+                }
+            }
             ShowSpeech("你好呀！在星露谷的微风里一起工作吧~ ♪", 4000);
         }
 
@@ -561,6 +581,7 @@ namespace StardewDesktopPet
 
             ProcessGlobalInput();
             FlushPendingNoteOffs();
+            PollMidiOpenRequest();
             UpdateMidiAutoPlay();
             UpdatePhysicsAndAI();
             ProcessBites();
@@ -1320,6 +1341,43 @@ namespace StardewDesktopPet
             return dir;
         }
 
+        // 单实例信箱：第二个进程（双击 .mid 触发）把曲子放到这里，运行中的实例轮询取走。
+        private static string MidiRequestPath { get { return Path.Combine(GetMidiDir(), "open-request.mid"); } }
+
+        /// <summary>第二个进程投递双击打开的曲子：原子落盘，避免与读取竞争。</summary>
+        internal static void DropMidiOpenRequest(string sourcePath)
+        {
+            byte[] data = File.ReadAllBytes(sourcePath);
+            string target = MidiRequestPath;
+            string temp = target + ".tmp";
+            File.WriteAllBytes(temp, data);
+            if (File.Exists(target)) File.Delete(target);
+            File.Move(temp, target);
+        }
+
+        /// <summary>运行中的实例轮询信箱：发现新请求就导入并按设定方式演奏。</summary>
+        private void PollMidiOpenRequest()
+        {
+            string path = null;
+            try
+            {
+                path = MidiRequestPath;
+                if (!File.Exists(path)) return;
+                long stamp = File.GetLastWriteTimeUtc(path).Ticks;
+                if (stamp == _lastMidiRequestStamp) return;
+                byte[] data = File.ReadAllBytes(path);
+                _lastMidiRequestStamp = stamp;
+                try { File.Delete(path); } catch { }
+                ImportMidiDataAndPlay(data, "双击打开的曲子");
+            }
+            catch (Exception ex)
+            {
+                ErrorLog.Report("MidiOpenRequestPoll", ex);
+                // 读失败时把时间戳复位，下一 tick 重试（文件可能正被写入）。
+                _lastMidiRequestStamp = 0;
+            }
+        }
+
         /// <summary>重启后加载记住的曲子；解析失败时静默丢弃（不影响启动）。</summary>
         private void LoadRememberedMidi()
         {
@@ -1378,29 +1436,12 @@ namespace StardewDesktopPet
             {
                 byte[] data = File.ReadAllBytes(dlg.FileName);
                 string error;
-                MidiPlayer.Song song = MidiPlayer.Parse(data, out error);
-                if (song == null)
+                if (!ImportMidiData(data, out error))
                 {
                     MessageBox.Show(this, "无法导入：「" + error + "」", "MIDI 导入失败",
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
-                string fullError;
-                MidiPlayer.FullSong full = MidiPlayer.ParseFull(data, out fullError);
-                // 用固定安全文件名存储，避免原文件名里的特殊字符/路径问题。
-                string storedName = "song.mid";
-                File.WriteAllBytes(Path.Combine(GetMidiDir(), storedName), data);
-                Config.MidiFile = storedName;
-                _midiSong = song;
-                _midiFull = full;
-                RebuildFallback(); // 停掉旧曲所有发声通道并重置游标/和弦缓存
-                _midiIndex = 0;
-                _midiFullIndex = 0;
-                _midiAutoElapsed = 0;
-                EnsureSynth();
-                // 沿用上次选的演奏模式，不再强制切成跟弹；只重置播放游标从头开始。
-                Config.Save();
-                RefreshMenuChecks();
                 ShowSpeech(Config.MidiMode == 0 ? "🎼 已导入曲子，可在菜单选演奏方式~" :
                            "🎼 已导入曲子，继续上次的演奏方式~", 2600);
             }
@@ -1410,6 +1451,123 @@ namespace StardewDesktopPet
                 MessageBox.Show(this, "读取文件失败：" + ex.Message, "MIDI 导入失败",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        /// <summary>
+        /// 导入曲子数据并记住（菜单导入 / 双击打开共用）。只加载与重置游标，不改演奏模式。
+        /// </summary>
+        private bool ImportMidiData(byte[] data, out string error)
+        {
+            error = null;
+            MidiPlayer.Song song = MidiPlayer.Parse(data, out error);
+            if (song == null) return false;
+            string fullError;
+            MidiPlayer.FullSong full = MidiPlayer.ParseFull(data, out fullError);
+            // 用固定安全文件名存储，避免原文件名里的特殊字符/路径问题。
+            string storedName = "song.mid";
+            File.WriteAllBytes(Path.Combine(GetMidiDir(), storedName), data);
+            Config.MidiFile = storedName;
+            _midiSong = song;
+            _midiFull = full;
+            RebuildFallback(); // 停掉旧曲所有发声通道并重置游标/和弦缓存
+            _midiIndex = 0;
+            _midiFullIndex = 0;
+            _midiAutoElapsed = 0;
+            EnsureSynth();
+            // 沿用上次选的演奏模式，不强制切成跟弹；只重置播放游标从头开始。
+            Config.Save();
+            RefreshMenuChecks();
+            return true;
+        }
+
+        /// <summary>双击 .mid 打开：导入曲子并立刻按配置里设定的演奏方式开始（不改模式）。</summary>
+        private void ImportMidiDataAndPlay(byte[] data, string label)
+        {
+            string error;
+            if (!ImportMidiData(data, out error))
+            {
+                ShowSpeech("打不开这首曲子：" + error, 2600);
+                return;
+            }
+            // 自动播放要求宠物可见；隐藏状态下先唤醒，否则导入了也没声音。
+            if (Config.MidiMode == 1 && !Visible) ToggleVisibility();
+            switch (Config.MidiMode)
+            {
+                case 1:
+                    ShowSpeech("♪ " + label + "，自动播放开始~", 2600);
+                    break;
+                case 2:
+                    ShowSpeech("♪ " + label + "，敲字母键开始跟弹~", 2600);
+                    break;
+                default:
+                    ShowSpeech("♪ " + label + "，可在菜单选演奏方式~", 2600);
+                    break;
+            }
+        }
+
+        // 文件关联只写 HKCU，不需要管理员权限；两个扩展名都指向同一个 ProgID。
+        private const string MidiProgId = "StardewPet.MidiFile";
+
+        /// <summary>查询 .mid 是否已关联到本程序（注册表默认打开方式）。</summary>
+        internal static bool IsMidiAssociated()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Classes\.mid"))
+                {
+                    if (key == null) return false;
+                    object v = key.GetValue(null);
+                    return v != null && string.Equals(v.ToString(), MidiProgId, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch { return false; }
+        }
+
+        /// <summary>一键关联 / 取消关联 .mid 和 .midi 的双击打开方式。</summary>
+        private void ToggleMidiFileAssociation()
+        {
+            bool turnOn = !IsMidiAssociated();
+            try
+            {
+                string exe = Application.ExecutablePath;
+                string command = Program.BuildMidiOpenCommand(exe);
+                if (turnOn)
+                {
+                    using (RegistryKey prog = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + MidiProgId))
+                    {
+                        prog.SetValue(null, "MIDI 音乐文件（星露谷桌宠）");
+                        using (RegistryKey cmd = prog.CreateSubKey(@"shell\open\command"))
+                            cmd.SetValue(null, command);
+                    }
+                    foreach (string ext in new[] { ".mid", ".midi" })
+                    {
+                        using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + ext))
+                            k.SetValue(null, MidiProgId);
+                    }
+                    ShowSpeech("🔗 已关联！双击 .mid 就能叫我演奏啦~", 2800);
+                }
+                else
+                {
+                    foreach (string ext in new[] { ".mid", ".midi" })
+                    {
+                        using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + ext, true))
+                        {
+                            if (k == null) continue;
+                            object v = k.GetValue(null);
+                            if (v != null && string.Equals(v.ToString(), MidiProgId, StringComparison.OrdinalIgnoreCase))
+                                k.DeleteValue(null);
+                        }
+                    }
+                    Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\" + MidiProgId, false);
+                    ShowSpeech("🔗 已取消 .mid 文件关联~", 2400);
+                }
+            }
+            catch (Exception ex)
+            {
+                ErrorLog.Report("MidiAssociation", ex);
+                ShowSpeech("关联文件失败，详见错误日志~", 2600);
+            }
+            _miMidiAssoc.Checked = IsMidiAssociated();
         }
 
         /// <summary>切换弹琴音色：0=钢琴，1=长笛。立即生效并写入配置，下次启动沿用。</summary>
@@ -2328,6 +2486,10 @@ namespace StardewDesktopPet
             _miMidiStatus = new ToolStripMenuItem("（未导入曲子）") { Enabled = false };
             midiMenu.DropDownItems.Add(new ToolStripSeparator());
             midiMenu.DropDownItems.Add(_miMidiStatus);
+            midiMenu.DropDownItems.Add(new ToolStripSeparator());
+            _miMidiAssoc = new ToolStripMenuItem("🔗 双击 .mid 用桌宠打开（关联文件）", null,
+                (s, e) => ToggleMidiFileAssociation());
+            midiMenu.DropDownItems.Add(_miMidiAssoc);
             menu.Items.Add(midiMenu);
 
             _miPeriodicVoice = new ToolStripMenuItem("🎵 定时自发声（用自己的声音）", null, (s, e) =>
@@ -2415,6 +2577,7 @@ namespace StardewDesktopPet
             _miMusicKeyboard.Checked = Config.MusicKeyboardEnabled;
             foreach (var kv in _instrumentMenuItems) kv.Value.Checked = (kv.Key == MusicKeys.Instrument);
             foreach (var kv in _midiModeMenuItems) kv.Value.Checked = (kv.Key == Config.MidiMode);
+            if (_miMidiAssoc != null) _miMidiAssoc.Checked = IsMidiAssociated();
             if (_miMidiStatus != null)
             {
                 _miMidiStatus.Text = _midiSong == null ? "（未导入曲子）" :

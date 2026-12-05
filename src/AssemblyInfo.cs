@@ -18,7 +18,7 @@ using System.Runtime.InteropServices;
 [assembly: Guid("6f1a3c42-8d7b-4e19-9a05-2c3f8b7d4e60")]
 
 // AssemblyVersion 是 .NET 内部版本；AssemblyFileVersion 决定 Win32 文件版本资源
-// （资源管理器里显示的那一个）。两者与 GitHub Release 标签保持一致：0.0.11。
-[assembly: AssemblyVersion("0.0.11.0")]
-[assembly: AssemblyFileVersion("0.0.11.0")]
-[assembly: AssemblyInformationalVersion("0.0.11")]
+// （资源管理器里显示的那一个）。两者与 GitHub Release 标签保持一致：0.0.12。
+[assembly: AssemblyVersion("0.0.12.0")]
+[assembly: AssemblyFileVersion("0.0.12.0")]
+[assembly: AssemblyInformationalVersion("0.0.12")]
