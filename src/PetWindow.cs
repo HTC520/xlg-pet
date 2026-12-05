@@ -48,11 +48,22 @@ namespace StardewDesktopPet
         private readonly Timer _periodicVoiceTimer;
         private readonly Timer _zOrderTimer;
         // MIDI 演奏：解析好的曲子 + 播放游标。Mode 0=普通弹琴/1=自动播放/2=跟随按键。
-        private MidiPlayer.Song _midiSong;
+        private MidiPlayer.Song _midiSong;         // 挑出的主旋律（钢琴降级方案 / 跟弹音序）
+        private MidiPlayer.FullSong _midiFull;     // 完整事件（GM 合成器方案：所有轨/音色/力度）
+        private MidiFallbackSpeaker.Chord[] _fallbackChords; // 降级和弦组（保留全音符/力度/音高）
+        private byte[] _fallbackAutoWav;           // 降级自动播放：整曲预混 WAV
+        private int _fallbackWavInstrument = -1;   // 预混 WAV 对应的乐器，切乐器时重混
+        private int _fallbackRenderVersion;        // 每次换曲/换乐器递增，丢弃后台过期的渲染结果
+        private bool _fallbackRenderBusy;          // 后台整曲渲染进行中，避免重复排队
+        private MidiSynth _synth;                  // 系统 GM 合成器；打不开时为 null，走和弦降级
+        private bool _synthTried;                  // 避免每次 tick 都尝试打开设备
+        private int _midiFullIndex;                // 自动播放的全事件游标
+        private readonly List<int[]> _pendingNoteOffs = new List<int[]>(); // 跟弹待释放音符 {channel,pitch,offTick}
         private int _midiIndex;       // 下一个要播放的音符下标
         private int _midiAutoElapsed; // 自动播放已累计的毫秒
         private ToolStripMenuItem _miMidiStatus;
         private readonly Dictionary<int, ToolStripMenuItem> _midiModeMenuItems = new Dictionary<int, ToolStripMenuItem>();
+        private readonly Dictionary<int, ToolStripMenuItem> _instrumentMenuItems = new Dictionary<int, ToolStripMenuItem>();
         private readonly SpeechBubbleForm _bubble;
         // 按键提示已改为画在主画布上的浮动文字粒子：无木框、上飘、淡出，和睡觉的 Zzz 同一套表现。
         private readonly FoodOverlayForm _foodOverlay;
@@ -118,6 +129,8 @@ namespace StardewDesktopPet
             RetroAudio.Enabled = Config.SoundEnabled;
             PetVoice.Enabled = Config.AnimalVoiceEnabled;
             SoundEngine.Volume = Config.Volume;
+            // 恢复上次选的弹琴音色（0=钢琴 / 1=长笛）。
+            MusicKeys.SetInstrument(Config.MusicInstrument);
 
             // 重启后自动加载上次导入的 MIDI 曲子（只读解析，不自动播放；模式沿用配置）。
             LoadRememberedMidi();
@@ -547,6 +560,7 @@ namespace StardewDesktopPet
             }
 
             ProcessGlobalInput();
+            FlushPendingNoteOffs();
             UpdateMidiAutoPlay();
             UpdatePhysicsAndAI();
             ProcessBites();
@@ -1315,11 +1329,18 @@ namespace StardewDesktopPet
                 string path = Path.Combine(GetMidiDir(), Config.MidiFile);
                 if (!File.Exists(path)) { ResetRememberedMidi(); return; }
                 string error;
-                MidiPlayer.Song song = MidiPlayer.Parse(File.ReadAllBytes(path), out error);
+                byte[] data = File.ReadAllBytes(path);
+                MidiPlayer.Song song = MidiPlayer.Parse(data, out error);
                 if (song == null) { ResetRememberedMidi(); return; }
                 _midiSong = song;
+                // 完整事件解析失败不影响降级方案：合成器用不了时仍有钢琴跟弹。
+                string fullError;
+                _midiFull = MidiPlayer.ParseFull(data, out fullError);
+                RebuildFallback();
                 _midiIndex = 0;
+                _midiFullIndex = 0;
                 _midiAutoElapsed = 0;
+                EnsureSynth();
             }
             catch
             {
@@ -1333,9 +1354,15 @@ namespace StardewDesktopPet
             Config.MidiFile = string.Empty;
             Config.MidiMode = 0;
             _midiSong = null;
+            _midiFull = null;
+            StopMidiPlayback();
+            _fallbackRenderVersion++;
+            _fallbackChords = null;
+            _fallbackAutoWav = null;
+            _fallbackWavInstrument = -1;
             _midiIndex = 0;
+            _midiFullIndex = 0;
             _midiAutoElapsed = 0;
-            if (_inputMonitor != null) _inputMonitor.ClearMusicKeys();
             Config.Save();
         }
 
@@ -1358,17 +1385,24 @@ namespace StardewDesktopPet
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
+                string fullError;
+                MidiPlayer.FullSong full = MidiPlayer.ParseFull(data, out fullError);
                 // 用固定安全文件名存储，避免原文件名里的特殊字符/路径问题。
                 string storedName = "song.mid";
                 File.WriteAllBytes(Path.Combine(GetMidiDir(), storedName), data);
                 Config.MidiFile = storedName;
                 _midiSong = song;
+                _midiFull = full;
+                RebuildFallback(); // 停掉旧曲所有发声通道并重置游标/和弦缓存
                 _midiIndex = 0;
+                _midiFullIndex = 0;
                 _midiAutoElapsed = 0;
-                // 导入后默认进入跟随按键：每敲一下字母键放出下一个音符，
-                // 看起来就像用户本人在弹，而不是程序自己把曲子放完。
-                SetMidiMode(2);
-                ShowSpeech("🎼 已导入曲子，敲键盘跟我弹~", 3200);
+                EnsureSynth();
+                // 沿用上次选的演奏模式，不再强制切成跟弹；只重置播放游标从头开始。
+                Config.Save();
+                RefreshMenuChecks();
+                ShowSpeech(Config.MidiMode == 0 ? "🎼 已导入曲子，可在菜单选演奏方式~" :
+                           "🎼 已导入曲子，继续上次的演奏方式~", 2600);
             }
             catch (Exception ex)
             {
@@ -1376,6 +1410,24 @@ namespace StardewDesktopPet
                 MessageBox.Show(this, "读取文件失败：" + ex.Message, "MIDI 导入失败",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        /// <summary>切换弹琴音色：0=钢琴，1=长笛。立即生效并写入配置，下次启动沿用。</summary>
+        public void SetMusicInstrument(int instrument)
+        {
+            if (instrument != MusicKeys.InstrumentPiano && instrument != MusicKeys.InstrumentFlute) return;
+            if (Config.MusicInstrument == instrument && MusicKeys.Instrument == instrument) return;
+            Config.MusicInstrument = instrument;
+            MusicKeys.SetInstrument(instrument);
+            MidiFallbackSpeaker.Reset();
+            // 降级演奏用新乐器重混：停掉旧循环并作废缓存/在途渲染，下次 tick 重新生成。
+            StopMidiPlayback();
+            _fallbackRenderVersion++;
+            _fallbackAutoWav = null;
+            _fallbackWavInstrument = -1;
+            Config.Save();
+            RefreshMenuChecks();
+            ShowSpeech(instrument == MusicKeys.InstrumentFlute ? "🎵 换成长笛音色啦~" : "🎹 换成钢琴音色啦~", 1800);
         }
 
         /// <summary>设置 MIDI 模式：0=普通弹琴，1=自动播放，2=跟随按键。曲子为空时只允许 0。</summary>
@@ -1389,43 +1441,240 @@ namespace StardewDesktopPet
             }
             Config.MidiMode = mode;
             _midiIndex = 0;
+            _midiFullIndex = 0;
             _midiAutoElapsed = 0;
-            _inputMonitor.ClearMusicKeys();
+            StopMidiPlayback(); // 离开自动播放/跟弹时停掉所有在发声的通道
             Config.Save();
             RefreshMenuChecks();
         }
 
-        /// <summary>自动播放推进：由 20FPS 的 OnTick 驱动，按 tempo 到点就播下一个音符。</summary>
+        /// <summary>
+        /// 为降级演奏预解析和弦组：把完整事件里的所有音符按起音时刻编组，备用。
+        /// 系统合成器打不开时，跟弹按「一次按键放一组和弦」，自动播放则整曲混音循环。
+        /// </summary>
+        private void RebuildFallback()
+        {
+            // 换曲子时旧曲可能还在循环/跟弹：必须立刻停掉，否则 SoundEngine 的 loop key
+            // 仍是 "midi_fallback_auto"，新曲渲染好后 UpdateMidiAutoPlay 会误以为已在播放，
+            // 导致新曲一直接不上，用户感觉「导入后切不过去」。
+            StopMidiPlayback();
+            _fallbackRenderVersion++;
+            _fallbackChords = null;
+            _fallbackAutoWav = null;
+            _fallbackWavInstrument = -1;
+            if (_midiFull == null) return;
+            try
+            {
+                MidiFallbackSpeaker.Voice[] voices = MidiFallbackSpeaker.BuildVoices(_midiFull);
+                _fallbackChords = MidiFallbackSpeaker.BuildChords(voices, _midiFull.TicksPerQuarter);
+            }
+            catch (Exception ex)
+            {
+                ErrorLog.Report("MidiFallback", ex);
+            }
+        }
+
+        /// <summary>停掉所有正在发声的 MIDI 播放通道（自动循环/跟弹和弦/GM 合成器/待释放音符）。</summary>
+        private void StopMidiPlayback()
+        {
+            SoundEngine.StopLoop();
+            SoundEngine.StopTransient();
+            if (_synth != null) _synth.AllNotesOff();
+            _pendingNoteOffs.Clear();
+            if (_inputMonitor != null) _inputMonitor.ClearMusicKeys();
+        }
+
+        /// <summary>
+        /// 惰性打开系统 GM 合成器：只在第一次真正有曲子时尝试，且只尝试一次。
+        /// 沙箱/远程会话里 midiOutOpen 会失败，此时保持 null 走和弦降级，不影响其它功能。
+        /// </summary>
+        private void EnsureSynth()
+        {
+            if (_synthTried) return;
+            _synthTried = true;
+            string reason;
+            MidiSynth synth = MidiSynth.TryOpen(out reason);
+            if (synth == null)
+            {
+                ErrorLog.Report("MidiSynth", new Exception(reason));
+                return;
+            }
+            _synth = synth;
+        }
+
+        private bool UseSynth { get { return _synth != null && _synth.Available && _midiFull != null; } }
+
+        /// <summary>把一个完整事件发给 GM 合成器（note-on/off、音色、控制器、弯音）。</summary>
+        private void SendFullEvent(MidiPlayer.FullEvent ev)
+        {
+            if (_synth == null) return;
+            switch (ev.Kind)
+            {
+                case 0: _synth.NoteOn(ev.Channel, ev.Data1, ev.Data2); break;
+                case 1: _synth.NoteOff(ev.Channel, ev.Data1); break;
+                case 2: _synth.ProgramChange(ev.Channel, ev.Data1); break;
+                case 3: _synth.ControlChange(ev.Channel, ev.Data1, ev.Data2); break;
+                case 4: _synth.SendPitchBend(ev.Channel, ev.Data1, ev.Data2); break;
+            }
+        }
+
+        /// <summary>跟弹时按原始 MIDI 音高/力度/音色发一个音符，并按真实时长排入释放队列。</summary>
+        private void PlayFollowNoteWithSynth(MidiPlayer.Note note)
+        {
+            if (_synth == null) return;
+            _synth.ProgramChange(note.Channel, _midiFull.Programs[note.Channel]);
+            _synth.NoteOn(note.Channel, note.MidiPitch, note.Velocity);
+            int startMs = MidiPlayer.TicksToMs(_midiSong, note.Tick);
+            int durMs = MidiPlayer.TicksToMs(_midiSong, note.Tick + note.DurationTicks) - startMs;
+            if (durMs < 60) durMs = 60;
+            _pendingNoteOffs.Add(new int[] { note.Channel, note.MidiPitch,
+                Environment.TickCount + durMs });
+        }
+
+        /// <summary>到点释放跟弹音符（真实音长，避免合成器上音符一直挂着）。</summary>
+        private void FlushPendingNoteOffs()
+        {
+            if (_synth == null || _pendingNoteOffs.Count == 0) return;
+            int now = Environment.TickCount;
+            for (int i = _pendingNoteOffs.Count - 1; i >= 0; i--)
+            {
+                int[] p = _pendingNoteOffs[i];
+                if (now >= p[2])
+                {
+                    _synth.NoteOff(p[0], p[1]);
+                    _pendingNoteOffs.RemoveAt(i);
+                }
+            }
+        }
+
+        /// <summary>自动播放推进：由 20FPS 的 OnTick 驱动，按 tempo 到点就发下一个事件。</summary>
         private void UpdateMidiAutoPlay()
         {
             if (Config.MidiMode != 1 || _midiSong == null) return;
-            if (!Visible || _fullscreenYield || _menuOpen) return; // 全屏/隐藏/菜单时暂停，不累计时间
-            _midiAutoElapsed += _tickTimer.Interval;
-            while (_midiIndex < _midiSong.Notes.Length &&
-                   _midiAutoElapsed >= MidiPlayer.NoteStartMs(_midiSong, _midiIndex))
+            if (!Visible || _fullscreenYield || _menuOpen)
             {
-                MidiPlayer.Note note = _midiSong.Notes[_midiIndex];
-                MusicKeys.PlayPitch(note.Pitch);
-                _midiIndex++;
+                // 预混循环是独立的 SoundPlayer，不受 tick 暂停约束，需显式停掉。
+                SoundEngine.StopLoop();
+                return; // 全屏/隐藏/菜单时暂停，不累计时间
             }
-            if (_midiIndex >= _midiSong.Notes.Length)
+
+            if (UseSynth)
             {
-                // 播完一遍后回到普通弹琴，避免空转；想再听可重新点自动播放。
-                SetMidiMode(0);
+                _synth.SyncVolume(SoundEngine.Volume);
+                _midiAutoElapsed += _tickTimer.Interval;
+                var fullStub = new MidiPlayer.Song {
+                    TicksPerQuarter = _midiFull.TicksPerQuarter,
+                    TempoUsPerQuarter = _midiFull.Tempos[0].TempoUsPerQuarter,
+                    Tempos = _midiFull.Tempos
+                };
+                while (_midiFullIndex < _midiFull.Events.Length &&
+                       _midiAutoElapsed >= MidiPlayer.TicksToMs(fullStub, _midiFull.Events[_midiFullIndex].Tick))
+                {
+                    SendFullEvent(_midiFull.Events[_midiFullIndex]);
+                    _midiFullIndex++;
+                }
+                if (_midiFullIndex >= _midiFull.Events.Length)
+                {
+                    // 播完从头循环，保持用户选的自动播放模式不变（不再强制切回普通弹琴）。
+                    _synth.AllNotesOff();
+                    _midiFullIndex = 0;
+                    _midiAutoElapsed = 0;
+                }
+                return;
             }
+
+            // 降级：整曲预混成一条 PCM（全音符/和弦/力度/真实音长），循环播放。
+            // 渲染放到后台线程：长曲子（如 158 秒 / 2450 音符）同步生成约 700 万采样点会
+            // 卡住 UI 一两秒，导致刚导入后托盘菜单点不动、模式切换没反应。这里只发起
+            // 渲染请求，UI 每帧零成本；渲染完成后由 StartFallbackRender 回写缓存。
+            if (_midiFull == null) return;
+            if (_fallbackAutoWav == null || _fallbackWavInstrument != MusicKeys.Instrument)
+            {
+                StartFallbackRender();
+                return;
+            }
+            if (!SoundEngine.IsLooping || SoundEngine.LoopKey != "midi_fallback_auto")
+            {
+                SoundEngine.PlayLoop(_fallbackAutoWav, "midi_fallback_auto");
+            }
+        }
+
+        /// <summary>
+        /// 后台渲染整曲 WAV。版本号保证换曲/换乐器后旧任务的结果被丢弃，
+        /// 渲染全程不占用 UI 线程；完成后用 BeginInvoke 回写缓存，下一 tick 自动开始播放。
+        /// </summary>
+        private void StartFallbackRender()
+        {
+            if (_fallbackRenderBusy || _midiFull == null) return;
+            _fallbackRenderBusy = true;
+            int version = _fallbackRenderVersion;
+            MidiPlayer.FullSong song = _midiFull;
+            int instrument = MusicKeys.Instrument;
+
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                byte[] wav = null;
+                try
+                {
+                    wav = MidiFallbackSpeaker.RenderWholeSong(song, instrument);
+                }
+                catch (Exception ex)
+                {
+                    ErrorLog.Report("MidiFallbackRender", ex);
+                }
+                // 回到 UI 线程回写，避免跨线程访问 WinForms 控件/字段。
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        _fallbackRenderBusy = false;
+                        if (version != _fallbackRenderVersion || wav == null) return; // 过期结果丢弃
+                        _fallbackAutoWav = wav;
+                        _fallbackWavInstrument = instrument;
+                    });
+                }
+                catch
+                {
+                    // 窗口正在关闭：忽略渲染结果即可。
+                    _fallbackRenderBusy = false;
+                }
+            });
         }
 
         /// <summary>跟随按键推进：每个字母键放出曲子的下一个音符（键盘动作即是演奏动作）。</summary>
         private void AdvanceMidiByKey()
         {
-            if (_midiSong == null || _midiIndex >= _midiSong.Notes.Length) return;
+            if (_midiSong == null) return;
+            // 跟弹时优先走完整音符编组：一次按键放出该时刻的一整组和弦，
+            // 保留原曲音高/力度/音长，而不是旧版折叠成 25 键的单个音符。
+            if (!UseSynth && _fallbackChords != null && _fallbackChords.Length > 0)
+            {
+                if (_midiIndex >= _fallbackChords.Length) _midiIndex = 0;
+                MidiFallbackSpeaker.Chord chord = _fallbackChords[_midiIndex];
+                byte[] wav = MidiFallbackSpeaker.RenderChord(_midiFull, chord, MusicKeys.Instrument);
+                if (wav != null) SoundEngine.PlayTransient(wav, "midi_fallback_chord");
+                _midiIndex++;
+                if (_midiIndex >= _fallbackChords.Length)
+                {
+                    SpawnParticle(EmoteType.Music);
+                    _midiIndex = 0;
+                }
+                return;
+            }
+            if (_midiIndex >= _midiSong.Notes.Length) return;
             MidiPlayer.Note note = _midiSong.Notes[_midiIndex];
-            MusicKeys.PlayPitch(note.Pitch);
+            if (UseSynth)
+            {
+                _synth.SyncVolume(SoundEngine.Volume);
+                PlayFollowNoteWithSynth(note);
+            }
+            else
+            {
+                MusicKeys.PlayPitch(note.Pitch); // 极端降级：和弦组解析失败时的钢琴单音
+            }
             _midiIndex++;
             if (_midiIndex >= _midiSong.Notes.Length)
             {
-                // 跟弹是「假装用户在演奏」，弹到末尾就从头再来；
-                // 想停下可随时在托盘菜单切回普通弹琴。
                 SpawnParticle(EmoteType.Music);
                 _midiIndex = 0;
             }
@@ -2050,6 +2299,19 @@ namespace StardewDesktopPet
             menu.Items.Add(miMusic);
             _miMusicKeyboard = miMusic;
 
+            // 弹琴音色：钢琴 / 长笛，记住上次选择。
+            ToolStripMenuItem instrumentMenu = new ToolStripMenuItem("🎵 弹琴音色");
+            foreach (int inst in new[] { MusicKeys.InstrumentPiano, MusicKeys.InstrumentFlute })
+            {
+                int captured = inst;
+                ToolStripMenuItem mi = new ToolStripMenuItem(
+                    inst == MusicKeys.InstrumentPiano ? "🎹 钢琴（真实钢琴采样）" : "🎵 长笛",
+                    null, (s, e) => SetMusicInstrument(captured));
+                _instrumentMenuItems[inst] = mi;
+                instrumentMenu.DropDownItems.Add(mi);
+            }
+            menu.Items.Add(instrumentMenu);
+
             // MIDI 演奏：导入曲子 → 自动播放 / 跟随按键（假装是自己在演奏）。
             ToolStripMenuItem midiMenu = new ToolStripMenuItem("🎼 MIDI 演奏");
             midiMenu.DropDownItems.Add("📂 导入 MIDI 文件…", null, (s, e) => ImportMidi());
@@ -2151,11 +2413,17 @@ namespace StardewDesktopPet
             _miKeyboardDance.Checked = Config.KeyboardDanceEnabled;
             _miPeriodicVoice.Checked = Config.PeriodicVoiceEnabled;
             _miMusicKeyboard.Checked = Config.MusicKeyboardEnabled;
+            foreach (var kv in _instrumentMenuItems) kv.Value.Checked = (kv.Key == MusicKeys.Instrument);
             foreach (var kv in _midiModeMenuItems) kv.Value.Checked = (kv.Key == Config.MidiMode);
             if (_miMidiStatus != null)
             {
                 _miMidiStatus.Text = _midiSong == null ? "（未导入曲子）" :
-                    string.Format("已导入：{0} 个音符，约 {1} 秒", _midiSong.Notes.Length, _midiSong.DurationMs / 1000);
+                    string.Format("已导入：{0} 个音符，约 {1} 秒（{2}）",
+                        UseSynth ? (_midiFull != null ? _midiFull.NoteCount : _midiSong.Notes.Length) : _midiSong.Notes.Length,
+                        _midiSong.DurationMs / 1000,
+                        UseSynth ? "GM 原音色" :
+                        (_fallbackChords != null && _fallbackChords.Length > 0 ? "和弦音色" :
+                         (MusicKeys.Instrument == MusicKeys.InstrumentFlute ? "长笛音色" : "钢琴音色")));
             }
             bool presetMatched = false;
             foreach (var kv in _periodicVoiceMenuItems)
@@ -2276,6 +2544,9 @@ namespace StardewDesktopPet
                 _periodicVoiceTimer.Dispose();
                 _zOrderTimer.Stop();
                 _zOrderTimer.Dispose();
+                StopMidiPlayback();
+                _fallbackRenderVersion++; // 作废在途的后台渲染，避免退出后回写
+                if (_synth != null) { _synth.Dispose(); _synth = null; }
                 _inputMonitor.Dispose();
                 _bubble.Dispose();
                 _foodOverlay.Dispose();

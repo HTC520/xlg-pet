@@ -28,6 +28,10 @@ namespace StardewDesktopPet
         private static int _lastStartTick;
         private static int _lastDurationMs;
         private static int _volume = 100;
+        // MIDI 混音播放器：独立于节流与缓存字典，避免被宠物叫声打断 / 复用旧缓冲区。
+        private static SoundPlayer _loopPlayer;
+        private static string _loopKey;
+        private static SoundPlayer _transientPlayer;
 
         public static int CachedClipCount
         {
@@ -66,6 +70,8 @@ namespace StardewDesktopPet
             _lastKey = null;
             _lastStartTick = 0;
             _lastDurationMs = 0;
+            StopLoop();
+            StopTransient();
         }
 
         /// <summary>
@@ -172,6 +178,105 @@ namespace StardewDesktopPet
             }
         }
 
+        /// <summary>
+        /// 循环播放一段预混好的 WAV（MIDI 自动播放）。与一次性音效分离：不受节流影响，
+        /// 也不被宠物叫声打断。同一 key 反复调用会先停掉旧的播放器，避免叠加。
+        /// </summary>
+        public static bool PlayLoop(byte[] wav, string key)
+        {
+            if (wav == null || wav.Length < 44 || string.IsNullOrEmpty(key)) return false;
+            wav = ScalePcm(wav, Volume);
+            if (wav == null) return false;
+            lock (Sync)
+            {
+                StopLoop();
+                try
+                {
+                    SoundPlayer player = new SoundPlayer(new MemoryStream(wav));
+                    player.Load();
+                    player.PlayLooping();
+                    _loopPlayer = player;
+                    _loopKey = key;
+                    // 让全局节流认为有声音在播，宠物叫声不会立刻插入打断旋律。
+                    _lastKey = key;
+                    _lastStartTick = Environment.TickCount;
+                    _lastDurationMs = GetDurationMs(wav);
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>停止 MIDI 循环播放（切模式 / 全屏让位 / 退出时）。</summary>
+        public static void StopLoop()
+        {
+            lock (Sync)
+            {
+                if (_loopPlayer != null)
+                {
+                    try { _loopPlayer.Stop(); } catch { }
+                    try { _loopPlayer.Dispose(); } catch { }
+                    _loopPlayer = null;
+                }
+                _loopKey = null;
+            }
+        }
+
+        /// <summary>
+        /// 播放一段一次性的预混 WAV（跟弹和弦）：每次都新建播放器，绝不复用旧缓冲区，
+        /// 否则同一 key 会永远播放第一段混音。Win32 单通道会自然截断上一段，符合跟弹手感。
+        /// </summary>
+        public static bool PlayTransient(byte[] wav, string key)
+        {
+            if (wav == null || wav.Length < 44 || string.IsNullOrEmpty(key)) return false;
+            wav = ScalePcm(wav, Volume);
+            if (wav == null) return false;
+            lock (Sync)
+            {
+                try
+                {
+                    if (_transientPlayer != null)
+                    {
+                        try { _transientPlayer.Stop(); } catch { }
+                        try { _transientPlayer.Dispose(); } catch { }
+                    }
+                    SoundPlayer player = new SoundPlayer(new MemoryStream(wav));
+                    player.Load();
+                    player.Play();
+                    _transientPlayer = player;
+                    _lastKey = key;
+                    _lastStartTick = Environment.TickCount;
+                    _lastDurationMs = GetDurationMs(wav);
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>停止跟弹和弦的临时播放器。</summary>
+        public static void StopTransient()
+        {
+            lock (Sync)
+            {
+                if (_transientPlayer != null)
+                {
+                    try { _transientPlayer.Stop(); } catch { }
+                    try { _transientPlayer.Dispose(); } catch { }
+                    _transientPlayer = null;
+                }
+            }
+        }
+
+        public static bool IsLooping { get { lock (Sync) { return _loopPlayer != null; } } }
+
+        public static string LoopKey { get { lock (Sync) { return _loopKey; } } }
+
         /// <summary>自检/退出时用；返回上一段的时长。</summary>
         public static int LastDurationMs
         {
@@ -190,6 +295,8 @@ namespace StardewDesktopPet
                 {
                     try { p.Stop(); } catch { }
                 }
+                StopLoop();
+                StopTransient();
             }
         }
     }

@@ -257,11 +257,32 @@ namespace StardewDesktopPet
                 Console.Error.WriteLine("Music keyboard validation failed: " + badMusic);
                 return false;
             }
+            // 音色与演奏模式的默认值：钢琴(0)、普通弹琴(0)，两种音色均可切换且配置字段存在。
+            PetConfig defaults = new PetConfig();
+            if (defaults.MusicInstrument != MusicKeys.InstrumentPiano || defaults.MidiMode != 0)
+            {
+                Console.Error.WriteLine("Music instrument/mode defaults wrong");
+                return false;
+            }
             // MIDI 演奏：解析 format 0、tempo/音高换算、音符范围、损坏文件拒绝。
             string badMidi;
             if (!MidiPlayer.Validate(out badMidi))
             {
                 Console.Error.WriteLine("MIDI player validation failed: " + badMidi);
+                return false;
+            }
+            // GM 合成器：短消息编码/音量换算（不打开设备，便于无音频会话环境自检）。
+            string badSynth;
+            if (!MidiSynth.Validate(out badSynth))
+            {
+                Console.Error.WriteLine("MIDI synth validation failed: " + badSynth);
+                return false;
+            }
+            // 降级混音：全音符配对/和弦编组/力度/音高跨度/峰值限幅（不实际播放）。
+            string badFallback;
+            if (!MidiFallbackSpeaker.Validate(out badFallback))
+            {
+                Console.Error.WriteLine("MIDI fallback mixer validation failed: " + badFallback);
                 return false;
             }
             PetConfig midiCfg = new PetConfig();
@@ -671,8 +692,8 @@ namespace StardewDesktopPet
                     string.IsNullOrEmpty(vi.CompanyName) ||
                     string.IsNullOrEmpty(vi.ProductName) ||
                     string.IsNullOrEmpty(vi.LegalCopyright) ||
-                    vi.FileVersion != "0.0.10.0" ||
-                    vi.ProductVersion != "0.0.10")
+                    vi.FileVersion != "0.0.11.0" ||
+                    vi.ProductVersion != "0.0.11")
                 {
                     Console.Error.WriteLine("Win32 version resource missing or wrong: desc=" +
                         vi.FileDescription + " company=" + vi.CompanyName +
@@ -906,7 +927,7 @@ namespace StardewDesktopPet
                 if (PixelSprites.IsFoodEmote(em)) foodCount++;
             }
             Console.WriteLine(string.Format(
-                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + food click-hit + periodic voice (15/25/45 + custom, ±2min) + keyboard piano (26 keys/25 pitches) + MIDI import/auto/follow/melody-track + error log + screen-change recovery + password-field privacy + version resources + non-interrupting key input verified.",
+                "SELF_TEST_OK: {0} pets x {1} anims x 2 frames + directional sprites + {2} emotes ({3} real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + food click-hit + periodic voice (15/25/45 + custom, ±2min) + keyboard piano (26 keys/25 pitches, piano/flute timbre switch) + MIDI import/auto(follow-loop)/follow/melody-track/full-events/GM-synth/chord-preserving fallback mixer + instrument/mode memory + error log + screen-change recovery + password-field privacy + version resources + non-interrupting key input verified.",
                 petCount, animCount, emoteCount, foodCount));
             return 0;
         }

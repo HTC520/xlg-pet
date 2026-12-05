@@ -31,11 +31,17 @@ if not errorlevel 1 (
   )
 )
 
-rem Decode flute.wav -> single mono reference tone (--if-stale skips when fresh).
+rem Decode piano.wav / flute.wav -> mono reference tones (--if-stale skips when fresh).
 where python >nul 2>&1
 if not errorlevel 1 (
   python -c "import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)" >nul 2>&1
   if not errorlevel 1 (
+    echo Checking piano base tone ...
+    python tools\decode_piano.py --if-stale
+    if errorlevel 1 (
+      echo [Error] Piano base tone decode failed!
+      exit /b 1
+    )
     echo Checking flute base tone ...
     python tools\decode_flute.py --if-stale
     if errorlevel 1 (
@@ -97,7 +103,8 @@ if not errorlevel 1 (
   /resource:assets\sing\pcm\dog_bark.wav,sing_dog_bark.wav ^
   /resource:assets\sing\pcm\dog_pant.wav,sing_dog_pant.wav ^
   /resource:assets\sing\pcm\human_eat.wav,sing_human_eat.wav ^
-  /resource:assets\music\flute_base.wav,music_base.wav ^
+  /resource:assets\music\piano_base.wav,piano_base.wav ^
+  /resource:assets\music\flute_base.wav,flute_base.wav ^
   src\*.cs
 
 if errorlevel 1 (

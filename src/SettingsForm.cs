@@ -18,7 +18,7 @@ namespace StardewDesktopPet
             ShowInTaskbar = false;
             // 层级由 PetWindow 统一管理（跟随置顶设置 / 全屏游戏让位）。
             TopMost = false;
-            Size = new Size(380, 676);
+            Size = new Size(380, 716);
             BackColor = ColorTranslator.FromHtml("#FCD89D");
             DoubleBuffered = true;
 
@@ -251,6 +251,22 @@ namespace StardewDesktopPet
             cmbMidiMode.SelectedIndex = Math.Max(0, Math.Min(2, cfg.MidiMode));
             cmbMidiMode.SelectedIndexChanged += (s, e) => _ownerPet.SetMidiMode(cmbMidiMode.SelectedIndex);
             Controls.Add(cmbMidiMode);
+            y += 34;
+
+            // 弹琴音色：钢琴 / 长笛，记住上次选择。
+            AddLabel("🎵 弹琴音色：", 20, y);
+            ComboBox cmbInstrument = new ComboBox
+            {
+                Location = new Point(120, y - 4),
+                Size = new Size(228, 26),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Microsoft YaHei", 9f)
+            };
+            cmbInstrument.Items.Add("🎹 钢琴（真实钢琴采样）");
+            cmbInstrument.Items.Add("🎵 长笛");
+            cmbInstrument.SelectedIndex = Math.Max(0, Math.Min(1, cfg.MusicInstrument));
+            cmbInstrument.SelectedIndexChanged += (s, e) => _ownerPet.SetMusicInstrument(cmbInstrument.SelectedIndex);
+            Controls.Add(cmbInstrument);
         }
 
         private Label AddLabel(string text, int x, int y)

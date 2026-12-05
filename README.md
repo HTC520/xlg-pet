@@ -42,8 +42,13 @@
     - 播放层统一走 `SoundEngine` 的**常驻播放器**：`SoundPlayer.Play()` 是异步的，绝不能 `using (...) { Play(); }`，否则 `Dispose()` 会立刻 `Stop()` 并把声音掐断（表现为完全没声音）。每段音效只 `Load()` 一次并常驻内存；同一段仍在播放时不会重复触发，避免长叫声被下一口进食打断成「卡带」。复古程序音也走同一个播放器
     - 新增音效后重跑 `python tools/decode_sing.py`，并在 `build.bat` / `PetVoice.AllClipNames` 中登记即可
     - **定时自发声**：默认开启，每隔一段时间用伙伴自己的声音叫一声并冒出音符。托盘菜单 `🎵 定时自发声` 可开关；`🕐 自发声间隔` 提供 **15 / 25 / 45 分钟**三档（实际间隔在基准 ±2 分钟随机），也可选「自定义…」直接输入 **5~240** 分钟；设置窗体里同样可调。没有专属素材的兔子 / 熔炉保持安静，全屏游戏、菜单打开、宠物隐藏时自动跳过
-  - **🎹 键盘弹琴**：按键盘上的 `A~Z` 依次奏出 `assets/music/` 的 **25 个音高**（跨两个八度 C3~C5，24 个半音跨度）。按 QWERTY 打字顺序映射：`Q W E R T Y U I O P A S D F G H J K L Z X C V B N` 对应音高 0~24（Q=C3 … N=C5），第 26 个字母 **M 循环回音高 0**（与 Q 同为 C3），因此 25 个音高全部可弹、每个字母都有声音。只用一个基准音 `assets/music/flute_base.wav`（由原始 `flute.wav` 解码成 44032Hz 单声道 PCM）嵌入 exe，25 个音高在运行时按 `playback_rate = 2^((pitch-12)/12)` 线性插值变速生成并缓存——不再打包 25 个独立音符文件，exe 更小且音高精度由公式保证。`tools/decode_flute.py` 负责解码（构建时自动增量运行，原始 flute.wav 保持不动）。托盘菜单 `🎹 键盘弹琴` 与详细设置中的复选框均可开关（默认开启）；全屏游戏、宠物隐藏、菜单打开时自动静音；焦点在密码框或软件注入的按键不发声。按键先入队、由 20FPS 的 tick 消费，绝不在低层键盘钩子里加载音频而拖慢系统输入
-  - **🎼 MIDI 演奏**：导入一个 `.mid` 曲子后用两种「演奏」方式——**▶ 自动播放**（按曲子 tempo 逐音播放）和 **🎤 跟随按键**（你每敲一下字母键就放出曲子的下一个音符，配合头顶冒出的按键字符，看起来就像是你本人在弹奏）。托盘 `🎼 MIDI 演奏` 子菜单或详细设置里 `📂 导入 MIDI 文件…` 选文件，导入后**默认进入「跟随按键」**（你每敲一下字母键放下一个音符，弹到曲尾自动从头再来）；也可随时切到「▶ 自动播放」或「🎹 普通键盘弹琴」。曲子复制到 `%APPDATA%\StardewDesktopPet\midi\song.mid` 并记住，重启后自动加载（不会自动开播，需选模式）。解析纯 C# 实现，支持 Standard MIDI File format 0/1、running status、tempo 变化、note on/off 配对；多音轨曲子（如《天空之城》）会自动挑出音区较高、近似单声部的**主旋律轨**，不再把伴奏和鼓点和主旋律混在一起，并把相隔不到 division/3 的装饰音/密集音符合并成一个可弹奏的音符（星露谷这种 3300 音符的曲子会压到约 240 个）；音高按八度折叠到 0~24 的键盘音高范围（以主旋律音高中点为中心，跨八度重复音落到同一键位，不再把高音全截断成最高键），复用 flute 基准音变速发声，不引入新素材。全屏游戏、菜单打开、宠物隐藏、密码框输入时静音；自动播放模式放完一遍后回到普通弹琴
+  - **🎹 键盘弹琴**：按键盘上的 `A~Z` 依次奏出 `assets/music/` 的 **25 个音高**（跨两个八度 C3~C5，24 个半音跨度）。按 QWERTY 打字顺序映射：`Q W E R T Y U I O P A S D F G H J K L Z X C V B N` 对应音高 0~24（Q=C3 … N=C5），第 26 个字母 **M 循环回音高 0**（与 Q 同为 C3），因此 25 个音高全部可弹、每个字母都有声音。只用一个基准音 `assets/music/piano_base.wav`（由真实钢琴单音 `piano.wav` 解码成 44100Hz 单声道 PCM，C4=262.5Hz）嵌入 exe，25 个音高在运行时按 `playback_rate = 2^((pitch-12)/12)` 线性插值变速生成并缓存——不再打包 25 个独立音符文件，exe 更小且音高精度由公式保证。`tools/decode_piano.py` 负责解码（构建时自动增量运行，原始 piano.wav 保持不动）。钢琴素材来自公有领域音源 `parisjava/wav-piano-sound` 的 `c2.wav`（Unlicense），音色更接近真实钢琴。**音色可在托盘 `🎵 弹琴音色` 或设置窗体里切换钢琴 / 长笛**（两种基准音都嵌入 exe，切换立即生效），选择会被记住。托盘菜单 `🎹 键盘弹琴` 与详细设置中的复选框均可开关（默认开启）；全屏游戏、宠物隐藏、菜单打开时自动静音；焦点在密码框或软件注入的按键不发声。按键先入队、由 20FPS 的 tick 消费，绝不在低层键盘钩子里加载音频而拖慢系统输入
+  - **🎼 MIDI 演奏**：导入一个 `.mid` 曲子后用两种「演奏」方式——**▶ 自动播放**（按曲子 tempo 逐音播放）和 **🎤 跟随按键**（你每敲一下字母键就放出曲子的下一个音符，配合头顶冒出的按键字符，看起来就像是你本人在弹奏）。托盘 `🎼 MIDI 演奏` 子菜单或详细设置里 `📂 导入 MIDI 文件…` 选文件，导入后**沿用上次选的演奏方式**（新装时默认「跟随按键」：你每敲一下字母键放下一个音符，弹到曲尾自动从头再来）；也可随时切到「▶ 自动播放」或「🎹 普通键盘弹琴」。导入新曲会立即停掉旧曲的循环/和弦并从头开始，不用手动切一次模式。曲子复制到 `%APPDATA%\StardewDesktopPet\midi\song.mid` 并记住，重启后自动加载（不会自动开播，需选模式）。
+    - **音色还原**：优先调用**系统 GM 合成器**（Windows `midiOut`，如 Microsoft GS Wavetable Synth）播放**完整 MIDI**——所有轨道、各轨 GM 音色（`program change`）、力度、控制器、弯音、真实音长都交给合成器还原，听起来和播放器里的原曲一致，不再是单一音色。托盘 MIDI 状态会显示当前是 `GM 原音色` 还是 `和弦音色`。若系统合成器打不开（如远程桌面 / 沙箱会话 / 无音频设备 / 设备被占用），**自动降级到和弦混音方案**，功能不失效。
+    - **和弦保留降级方案**（系统合成器打不开时）：不再把曲子压成 25 键单音。直接从完整事件解析出**全部音符**（note-on/note-off 按通道+音高配对得到真实音长），按 tempo 排程，用内嵌基准音（钢琴或长笛）变速到**原始 MIDI 音高**（裁剪到 C1~C6 附近的可听范围），逐样本混合成**一条 PCM 流**交给单通道播放器——因此**音高跨度完整保留**（姜岛那首 28~95 不会被折叠成 0~24）、**同一时刻的和弦真的叠在一起响**（最多 16 音）、**力度映射为振幅**、**真实音长决定衰减**。全程峰值限幅避免爆音。自动播放把整曲混成一条 WAV 循环播放；跟弹把相近时刻起音的音符编成一组，每敲一次键放一组和弦（姜岛那首 2450 音符 → 987 组，平均 2.5 音/组，最大 7 音和弦）。托盘状态显示「和弦音色」即表示走的是这条路径。切换钢琴/长笛会立即重混。整曲混音在**后台线程**完成（换曲/换乐器会作废过期结果），长曲子也不会卡住托盘菜单；渲染期间不占用界面，完成后自动开始循环。
+    - **旧版单音降级方案**（仅在和弦编组解析失败时兜底）：解析纯 C# 实现，支持 Standard MIDI File format 0/1、running status、tempo 变化、note on/off 配对；多音轨曲子挑出**主旋律轨**，把相隔不到 division/3 的装饰音合并，音高按八度折叠到 0~24 的键盘音高范围，复用钢琴基准音变速发声。
+    - 全屏游戏、菜单打开、宠物隐藏、密码框输入时静音；自动播放播完从头循环，保持模式不变
+    - **记住上次选择**：弹琴音色（钢琴/长笛）和演奏模式（普通弹琴/自动播放/跟随按键）都会写入配置，重启后沿用——导入新曲子也不会强制切换模式，只重置播放游标从头开始；只有记住的曲子文件丢失/损坏时才回退普通弹琴
   - **按键字符与统计**：敲击键盘时宠物头顶冒出**无边框字符**，像睡觉的 `Zzz` 一样向上飘并淡出（连打合并，约 1.9 秒），不再用木框气泡，也不会挡住对白。点击鼠标则显示 `L` / `R` / `M`。**按键只冒气泡，绝不打断宠物原来的行为**：漫步继续漫步、开心继续开心、打盹继续打盹，不会像旧版那样被强制切成「按键跳舞」再硬转回站立；拖拽 / 下落 / 逃跑 / 追食物 / 进食 / 菜单动作期间不冒气泡，状态同样不变。本地统计今日/累计键鼠次数、手速与近 7 日柱状图，按键内容只在内存中短暂显示，绝不写入磁盘或上传
     - **密码框保护**：焦点在原生密码输入框（`ES_PASSWORD` 样式，如系统登录框、WinForms 密码框）或按键由软件注入（自动填充、远程控制）时，照常计入按键次数，但**不显示字符**，屏幕录制 / 共享时不会露出密码。浏览器与 WPF 自绘的密码框无法从系统层面识别，这类场景可以关掉「💬 按键字符气泡」
   - **鼠标穿透与详细设置**：可开启 `👻 鼠标穿透`（通过托盘随时关闭），调节大小（2x~~5x）、移动速度、活跃度（1~~10）、显示/隐藏及开机自启
@@ -69,13 +74,13 @@ build.bat
   - 依赖 Windows 自带的 .NET Framework 4.0（`csc.exe`，优先 64 位目录，找不到时回退 32 位目录）。
   - 如果系统里有可用的 Python 3.6+，构建前会检查并按需重新生成 / 校验 `assets/sing/pcm/*.wav`（`tools/decode_sing.py --if-stale`，源音频、解码脚本和产物都没变就跳过这段较慢的纯 Python 解码）；没有 Python 时直接使用仓库里已生成好的 PCM 文件，同样可以编译。
 
-可选自检（验证全部角色 × 动作 × 帧尺寸、方向、表情、食物、动作目录、窗口层级规则、进食流程、防闪烁走位、14 段音效的 PCM 波形质量与真实异步播放路径、音量缩放、食物点击命中、定时发声、MIDI 多轨主旋律/八度折叠/tempo 变化、键鼠统计、错误日志的写入 / 重复抑制、分辨率变化后的位置恢复、密码框不显示字符、按键不打断宠物行为）：
+可选自检（验证全部角色 × 动作 × 帧尺寸、方向、表情、食物、动作目录、窗口层级规则、进食流程、防闪烁走位、14 段音效的 PCM 波形质量与真实异步播放路径、音量缩放、食物点击命中、定时发声、MIDI 多轨主旋律/八度折叠/tempo 变化/完整事件/GM 合成器消息、键鼠统计、错误日志的写入 / 重复抑制、分辨率变化后的位置恢复、密码框不显示字符、按键不打断宠物行为）：
 
 ```bat
 StardewPet.exe --self-test
 ```
 
-> 自检成功会输出 `SELF_TEST_OK: 18 pets x 12 anims x 2 frames + directional sprites + 23 emotes (13 real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + food click-hit + periodic voice (15/25/45 + custom, ±2min) + keyboard piano (26 keys/25 pitches) + MIDI import/auto/follow/melody-track + error log + screen-change recovery + password-field privacy + version resources + non-interrupting key input verified.`
+> 自检成功会输出 `SELF_TEST_OK: 18 pets x 12 anims x 2 frames + directional sprites + 23 emotes (13 real foods) + action catalog + window Z-order + eating sequence + 4-frame walk cycle + 14 voice clips + audio pipeline/volume + food click-hit + periodic voice (15/25/45 + custom, ±2min) + keyboard piano (26 keys/25 pitches, piano/flute timbre switch) + MIDI import/auto(follow-loop)/follow/melody-track/full-events/GM-synth + instrument/mode memory + error log + screen-change recovery + password-field privacy + version resources + non-interrupting key input verified.`
 
 ### 帧对照图（改过取帧 / 方向映射后必跑）
 
@@ -93,7 +98,7 @@ tools\dump_frames.bat --row Ostrich      # 单个角色放大 8 倍单独核对
 - 程序图标使用 `assets/food/Starfruit.png` 生成的杨桃图标（exe 图标与窗口图标）；任务栏右下角的托盘小图标仍按当前宠物精灵实时生成，逻辑不变。
 - 精灵图来源：用户提供的 `assets/` 星露谷角色/动物素材与 `assets/food/` 食物素材；早期版本参考 `Penguin123121/Stardew-Valley-Chicken-Pet` 与 `feikelez/kele-desktop-pet`。所有素材均已嵌入 exe。
 - **授权**：源代码（`src/`、`tools/`、`build.bat`、文档）以 [MIT License](LICENSE) 发布。星露谷物语的角色、精灵、物品与音频版权归 ConcernedApe 所有，`assets/` 下的素材**不在 MIT 范围内**，仅出于个人学习与娱乐目收录，不得用于商业用途。
-- **exe 文件属性**：`src/AssemblyInfo.cs` 提供文件说明、公司（HTC520）、产品、版权声明与 `0.0.10.0` 文件版本；`src/StardewPet.manifest` 声明 `asInvoker`（不需要管理员权限）与 DPI 感知。右键 exe → 属性 → 详细信息即可看到，自检会校验这些字段齐全。若要改作者名，编辑 `AssemblyCompany` / `AssemblyCopyright` 后重新 `build.bat`。
+- **exe 文件属性**：`src/AssemblyInfo.cs` 提供文件说明、公司（HTC520）、产品、版权声明与 `0.0.11.0` 文件版本；`src/StardewPet.manifest` 声明 `asInvoker`（不需要管理员权限）与 DPI 感知。右键 exe → 属性 → 详细信息即可看到，自检会校验这些字段齐全。若要改作者名，编辑 `AssemblyCompany` / `AssemblyCopyright` 后重新 `build.bat`。
 - **关于 Windows 的「已保护你的电脑」提示**：上面这些元数据能让属性页显示完整发布者信息，减少「来历不明的空属性 exe」误报，但**无法绕过 SmartScreen**。要彻底消除该提示，只能用有效的代码签名证书对 exe 签名（个人自签名证书同样不被 SmartScreen 信任）。首次下载后可右键 exe → 属性 → 勾选「解除锁定」→ 应用，或在提示页选择「更多信息 → 仍要运行」。
 
 ## 源码结构

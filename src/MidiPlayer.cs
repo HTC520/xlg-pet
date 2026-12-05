@@ -15,7 +15,7 @@ namespace StardewDesktopPet
     /// 多音轨曲子（例如《天空之城》）会同时含有主旋律轨和伴奏轨，直接把所有音符混在一起
     /// 会变成一堆高低乱跳的音。这里会挑出一条主旋律轨，再把过近的装饰音合并成一个音，
     /// 最后把音高平移到键盘弹琴的 25 个音高（0~24 = C3~C5）。
-    /// 播放复用 MusicKeys 的变速音符（同一个 flute 基准音），不引入新素材。
+    /// 播放复用 MusicKeys 的变速音符（同一个钢琴基准音），不引入新素材。
     /// </summary>
     public static class MidiPlayer
     {
@@ -54,6 +54,31 @@ namespace StardewDesktopPet
             public string Name;
             public List<Note> Notes;
             public int ChannelMask;
+        }
+
+        /// <summary>
+        /// 完整 MIDI 事件（不挑轨、不合并、不归一化），用于交给系统 GM 合成器播放。
+        /// Kind: 0=note-on, 1=note-off, 2=program-change, 3=control-change, 4=pitch-bend。
+        /// </summary>
+        public sealed class FullEvent
+        {
+            public int Tick;
+            public int Kind;
+            public int Channel;
+            public int Data1; // pitch / program / controller / bend low
+            public int Data2; // velocity / value / bend high
+        }
+
+        /// <summary>完整曲子：所有轨道的所有事件，按 tick 升序，交给 GM 合成器即可得到播放器音色。</summary>
+        public sealed class FullSong
+        {
+            public int TicksPerQuarter;
+            public TempoChange[] Tempos;
+            public FullEvent[] Events;
+            public int[] Programs;    // 16 个通道各自最后一个 program change（跟弹设置音色用）
+            public int TotalTicks;
+            public int DurationMs;
+            public int NoteCount;
         }
 
         private const int DefaultTempo = 500000;
@@ -321,6 +346,178 @@ namespace StardewDesktopPet
             return song;
         }
 
+        /// <summary>
+        /// 解析完整 MIDI（所有轨道、原始音高/力度/音色/控制器），供系统 GM 合成器播放，
+        /// 以还原播放器里的真实音色。与 Parse()（挑主旋律供钢琴跟弹）并存。
+        /// </summary>
+        public static FullSong ParseFull(byte[] data, out string error)
+        {
+            error = null;
+            if (data == null || data.Length < 14)
+            {
+                error = "文件过小";
+                return null;
+            }
+            if (data[0] != (byte)'M' || data[1] != (byte)'T' || data[2] != (byte)'h' || data[3] != (byte)'d')
+            {
+                error = "不是有效的 MIDI 文件（缺少 MThd）";
+                return null;
+            }
+            int headerLen = BE32(data, 4);
+            if (headerLen < 6 || 8 + headerLen > data.Length)
+            {
+                error = "MIDI 文件头损坏";
+                return null;
+            }
+            int format = BE16(data, 8);
+            int ntrks = BE16(data, 10);
+            int division = BE16(data, 12);
+            if ((division & 0x8000) != 0) { error = "不支持 SMPTE 时间码的 MIDI"; return null; }
+            if (division <= 0 || ntrks < 1 || ntrks > 64) { error = "MIDI 轨道/tick 划分非法"; return null; }
+            if (format > 1) { error = "不支持 MIDI format " + format + "（仅支持 0/1）"; return null; }
+
+            var tempos = new List<TempoChange>();
+            tempos.Add(new TempoChange { Tick = 0, TempoUsPerQuarter = DefaultTempo });
+            var events = new List<FullEvent>();
+            int[] programs = new int[16]; // 默认 GM 钢琴 program 0
+            int pos = 8 + headerLen;
+
+            for (int t = 0; t < ntrks; t++)
+            {
+                if (pos + 8 > data.Length) { error = "轨道头被截断"; return null; }
+                if (data[pos] != (byte)'M' || data[pos + 1] != (byte)'T' ||
+                    data[pos + 2] != (byte)'r' || data[pos + 3] != (byte)'k')
+                {
+                    error = "轨道 " + t + " 缺少 MTrk";
+                    return null;
+                }
+                int trackLen = BE32(data, pos + 4);
+                int start = pos + 8;
+                int end = start + trackLen;
+                if (end > data.Length) { error = "轨道 " + t + " 数据被截断"; return null; }
+
+                int tick = 0;
+                int p = start;
+                int runningStatus = -1;
+                while (p < end)
+                {
+                    int vlq, used;
+                    if (!ReadVlq(data, p, end, out vlq, out used)) { error = "轨道 " + t + " 的 delta-time 非法"; return null; }
+                    p += used;
+                    tick += vlq;
+                    if (p >= end) break;
+
+                    int statusByte = data[p];
+                    int status;
+                    if ((statusByte & 0x80) != 0)
+                    {
+                        status = statusByte; p++;
+                        if (status < 0xF0) runningStatus = status;
+                    }
+                    else
+                    {
+                        if (runningStatus <= 0) { error = "轨道 " + t + " 出现无状态的 MIDI 事件"; return null; }
+                        status = runningStatus;
+                    }
+
+                    int type = status & 0xF0;
+                    if (status == 0xFF)
+                    {
+                        if (p >= end) { error = "meta 事件被截断"; return null; }
+                        int metaType = data[p++];
+                        int len;
+                        if (!ReadVlq(data, p, end, out len, out used)) { error = "meta 长度非法"; return null; }
+                        p += used;
+                        if (p + len > end) { error = "meta 数据被截断"; return null; }
+                        if (metaType == 0x51 && len >= 3)
+                        {
+                            int us = (data[p] << 16) | (data[p + 1] << 8) | data[p + 2];
+                            if (us > 0)
+                            {
+                                TempoChange tc = new TempoChange { Tick = tick, TempoUsPerQuarter = us };
+                                if (tick == 0) tempos[0] = tc;
+                                else tempos.Add(tc);
+                            }
+                        }
+                        p += len;
+                        runningStatus = -1;
+                        if (metaType == 0x2F) break;
+                        continue;
+                    }
+                    if (status == 0xF0 || status == 0xF7)
+                    {
+                        int len;
+                        if (!ReadVlq(data, p, end, out len, out used)) { error = "sysex 长度非法"; return null; }
+                        p += used + len;
+                        if (p > end) { error = "sysex 数据被截断"; return null; }
+                        runningStatus = -1;
+                        continue;
+                    }
+
+                    int dataBytes = (type == 0xC0 || type == 0xD0) ? 1 : 2;
+                    if (p + dataBytes > end) { error = "MIDI 事件数据被截断"; return null; }
+                    int d1 = data[p];
+                    int d2 = dataBytes == 2 ? data[p + 1] : 0;
+                    p += dataBytes;
+
+                    int ch = status & 0x0F;
+                    FullEvent ev = null;
+                    if (type == 0x90 && d2 > 0)
+                    {
+                        ev = new FullEvent { Tick = tick, Kind = 0, Channel = ch, Data1 = d1, Data2 = d2 };
+                    }
+                    else if (type == 0x80 || (type == 0x90 && d2 == 0))
+                    {
+                        ev = new FullEvent { Tick = tick, Kind = 1, Channel = ch, Data1 = d1, Data2 = 0 };
+                    }
+                    else if (type == 0xC0)
+                    {
+                        programs[ch] = d1;
+                        ev = new FullEvent { Tick = tick, Kind = 2, Channel = ch, Data1 = d1, Data2 = 0 };
+                    }
+                    else if (type == 0xB0)
+                    {
+                        ev = new FullEvent { Tick = tick, Kind = 3, Channel = ch, Data1 = d1, Data2 = d2 };
+                    }
+                    else if (type == 0xE0)
+                    {
+                        ev = new FullEvent { Tick = tick, Kind = 4, Channel = ch, Data1 = d1, Data2 = d2 };
+                    }
+                    // aftertouch (0xA0/0xD0) 会产生刺耳效果，忽略；保留 pitch bend 供弯音。
+                    if (ev != null) events.Add(ev);
+                }
+                pos = end;
+            }
+
+            if (events.Count == 0) { error = "曲子里没有找到 MIDI 事件"; return null; }
+            // 同一 tick：先 program/control、再 note-off、最后 note-on，避免同音高被误关。
+            events.Sort(delegate(FullEvent a, FullEvent b)
+            {
+                if (a.Tick != b.Tick) return a.Tick.CompareTo(b.Tick);
+                return a.Kind.CompareTo(b.Kind);
+            });
+            NormalizeTempos(tempos);
+
+            var song = new FullSong();
+            song.TicksPerQuarter = division;
+            song.Tempos = tempos.ToArray();
+            song.Events = events.ToArray();
+            song.Programs = programs;
+            int lastTick = 0;
+            int noteCount = 0;
+            foreach (FullEvent ev in events)
+            {
+                if (ev.Tick > lastTick) lastTick = ev.Tick;
+                if (ev.Kind == 0) noteCount++;
+            }
+            song.TotalTicks = lastTick;
+            song.NoteCount = noteCount;
+            var stub = new Song { TicksPerQuarter = division, TempoUsPerQuarter = tempos[0].TempoUsPerQuarter,
+                Tempos = tempos.ToArray() };
+            song.DurationMs = TicksToMs(stub, lastTick);
+            return song;
+        }
+
         private static string DecodeTrackName(byte[] data, int p, int len)
         {
             try
@@ -539,6 +736,11 @@ namespace StardewDesktopPet
             return Cat(Vlq(delta), new byte[] { 0xFF, 0x51, 0x03, (byte)(us >> 16), (byte)(us >> 8), (byte)us });
         }
 
+        private static byte[] ProgramChange(int delta, int channel, int program)
+        {
+            return Cat(Vlq(delta), new byte[] { (byte)(0xC0 | (channel & 0x0F)), (byte)program });
+        }
+
         private static byte[] TrackName(int delta, string name)
         {
             byte[] s = Encoding.UTF8.GetBytes(name);
@@ -697,6 +899,38 @@ namespace StardewDesktopPet
                 Header(2, 1, 480),
                 Track(Tempo(0, 500000), EndTrack(0)));
             if (Parse(format2, out badError) != null) { reason = "format 2 accepted"; return false; }
+
+            // 完整事件解析：两条轨（旋律 + 贝斯）、program change、不同力度都要保留给 GM 合成器。
+            byte[] fullSong = Cat(
+                Header(1, 3, 480),
+                Track(Tempo(0, 500000), EndTrack(0)),
+                Track(ProgramChange(0, 0, 10), NoteOn(0, 84, 100), NoteOff(240, 84), EndTrack(0)),
+                Track(ProgramChange(0, 1, 32), NoteOn(0, 48, 60), NoteOff(240, 48), EndTrack(0)));
+            FullSong fs = ParseFull(fullSong, out badError);
+            if (fs == null) { reason = "ParseFull: " + badError; return false; }
+            if (fs.NoteCount != 2 || fs.Events.Length != 6)
+            {
+                reason = "full event count wrong: notes=" + fs.NoteCount + " events=" + fs.Events.Length;
+                return false;
+            }
+            if (fs.Programs[0] != 10 || fs.Programs[1] != 32)
+            {
+                reason = "full program change wrong";
+                return false;
+            }
+            bool hasVel100 = false, hasVel60 = false;
+            foreach (FullEvent ev in fs.Events)
+            {
+                if (ev.Kind == 0 && ev.Data2 == 100) hasVel100 = true;
+                if (ev.Kind == 0 && ev.Data2 == 60) hasVel60 = true;
+            }
+            if (!hasVel100 || !hasVel60) { reason = "full velocities lost"; return false; }
+            // 完整解析也要拒绝损坏文件。
+            if (ParseFull(new byte[] { 1, 2, 3 }, out badError) != null)
+            {
+                reason = "ParseFull accepted bad file";
+                return false;
+            }
             return true;
         }
     }

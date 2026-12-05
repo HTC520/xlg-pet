@@ -24,7 +24,10 @@ namespace StardewDesktopPet
         public bool KeyboardDanceEnabled { get; set; }
         // 键盘弹琴：按 A~Z 依次奏出 assets/music 的 25 个音高（M 循环回 0）。全屏/隐藏时自动静音。
         public bool MusicKeyboardEnabled { get; set; }
+        // 弹琴音色：0=钢琴（真实钢琴采样），1=长笛。两种基准音都嵌入 exe，运行时切换。
+        public int MusicInstrument { get; set; }
         // MIDI 演奏模式：0=关闭（普通键盘弹琴），1=自动播放曲子，2=跟随按键（敲一下推进一个音符）。
+        // 记住上次选择：重启后沿用，不再强制回退到普通弹琴。
         public int MidiMode { get; set; }
         // 记住的 MIDI 曲子文件名（复制到应用数据目录的 midi 子目录）；空表示尚未导入。
         public string MidiFile { get; set; }
@@ -54,6 +57,7 @@ namespace StardewDesktopPet
             Volume = 100;
             KeyboardDanceEnabled = true;
             MusicKeyboardEnabled = true;
+            MusicInstrument = 0;
             MidiMode = 0;
             MidiFile = string.Empty;
             PeriodicVoiceEnabled = true;
@@ -157,6 +161,10 @@ namespace StardewDesktopPet
                             bool mk;
                             if (bool.TryParse(val, out mk)) cfg.MusicKeyboardEnabled = mk;
                             break;
+                        case "MusicInstrument":
+                            int mi;
+                            if (int.TryParse(val, out mi) && mi >= 0 && mi <= 1) cfg.MusicInstrument = mi;
+                            break;
                         case "MidiMode":
                             int mm;
                             if (int.TryParse(val, out mm) && mm >= 0 && mm <= 2) cfg.MidiMode = mm;
@@ -219,6 +227,7 @@ namespace StardewDesktopPet
                 sb.AppendLine("Volume=" + Volume);
                 sb.AppendLine("KeyboardDanceEnabled=" + KeyboardDanceEnabled);
                 sb.AppendLine("MusicKeyboardEnabled=" + MusicKeyboardEnabled);
+                sb.AppendLine("MusicInstrument=" + MusicInstrument);
                 sb.AppendLine("MidiMode=" + MidiMode);
                 sb.AppendLine("MidiFile=" + MidiFile);
                 sb.AppendLine("PeriodicVoiceEnabled=" + PeriodicVoiceEnabled);
